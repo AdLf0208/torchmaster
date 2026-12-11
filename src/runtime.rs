@@ -307,6 +307,39 @@ pub fn light_lines(lights: &[Light], max: usize) -> Vec<String> {
     lines
 }
 
+// ---- the readout's operator gate and path-free problems (0.2.10) -------------------
+
+/// The permission level the `/torchmaster` readout needs: gamemasters (2),
+/// the level vanilla puts `/data` at. The detailed readout names every placed
+/// light's dimension and coordinates, which is an operator surface, not a
+/// player-facing summary.
+pub const READOUT_LEVEL: u8 = 2;
+
+/// The whole answer a caller below [`READOUT_LEVEL`] receives: no count, no
+/// coordinates, no file problem, and no host path.
+pub const READOUT_DENIED: &str = "torchmaster: operators only";
+
+/// Whether a command source at permission `level` may read the readout.
+#[must_use]
+pub fn readout_permitted(level: u8) -> bool {
+    level >= READOUT_LEVEL
+}
+
+/// The world folder the registry files live in, named without any host path.
+pub const STORE_DIR_NAME: &str = "torchmaster";
+/// The blocking-lights file name.
+pub const STORE_FILE_NAME: &str = "lights.tsv";
+/// The lantern file name.
+pub const FLARE_FILE_NAME: &str = "flares.tsv";
+
+/// One world-file problem as the readout reports it: the action and the bare
+/// file name only. Callers pass a file *name*, never a filesystem path, so no
+/// host segment (`/home/…`, a socket path) can reach a player-facing line.
+#[must_use]
+pub fn file_problem(action: &str, name: &str, error: &str) -> String {
+    format!("{action} {name}: {error}")
+}
+
 /// One placed Feral Flare Lantern and the invisible lights it currently owns.
 ///
 /// Upstream keeps this in the lantern's block entity (`lights`, `ticks`,
@@ -336,6 +369,124 @@ impl Flare {
             ticks: 0,
         }
     }
+}
+
+// ---- the flare registry's world file (0.2.8) -------------------------------------
+
+/// The persisted form of the flare registry: one lantern per line,
+/// `dimension<TAB>x<TAB>y<TAB>z<TAB>ticks<TAB>cursor<TAB>child,child,…`.
+///
+/// The blocking lights travel in `lights.tsv` and the lanterns in their own file,
+/// because a lantern carries per-instance state (`ticks`, `cursor`, `children`)
+/// that the light rows have no room for. `children` are written as offsets
+/// through [`flare_encode`], so the rows stay short and the decode is the same
+/// arithmetic a reloaded lantern applies.
+#[must_use]
+pub fn format_flares(flares: &[Flare]) -> String {
+    let mut text = String::new();
+    for flare in flares {
+        let children: Vec<String> = flare
+            .children
+            .iter()
+            .map(|child| flare_encode(flare.pos, *child).to_string())
+            .collect();
+        text.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            flare.dimension,
+            flare.pos[0],
+            flare.pos[1],
+            flare.pos[2],
+            flare.ticks,
+            flare.cursor,
+            children.join(",")
+        ));
+    }
+    text
+}
+
+/// Parse the lantern file. Blank lines and malformed rows are ignored: a world
+/// that half-wrote a file keeps the lanterns it can still read.
+#[must_use]
+pub fn parse_flares(text: &str) -> Vec<Flare> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let dimension = fields.next()?;
+            let x = fields.next()?.parse::<i32>().ok()?;
+            let y = fields.next()?.parse::<i32>().ok()?;
+            let z = fields.next()?.parse::<i32>().ok()?;
+            let ticks = fields.next()?.parse::<u64>().ok()?;
+            let cursor = fields.next()?.parse::<usize>().ok()?;
+            let children = fields.next()?;
+            if dimension.is_empty() || fields.next().is_some() {
+                return None;
+            }
+            let origin = [x, y, z];
+            let mut flare = Flare::new(dimension.to_owned(), origin);
+            flare.ticks = ticks;
+            flare.cursor = cursor;
+            flare.children = children
+                .split(',')
+                .filter(|cell| !cell.is_empty())
+                .filter_map(|cell| cell.parse::<i32>().ok())
+                .map(|encoded| flare_decode(origin, encoded))
+                .collect();
+            Some(flare)
+        })
+        .collect()
+}
+
+// ---- flare child-light persistence (0.2.8) --------------------------------------
+
+/// Upstream packs one child light's offset into three signed bytes.
+///
+/// `FeralFlareLanternBlockEntity.encodePosition` is
+/// `((x & 0xFF) << 16) + ((y & 0xFF) << 8) + (z & 0xFF)` against the lantern's
+/// own position, and `decodePosition` reads each byte back as `i8`. The lantern's
+/// radius is 16, so every offset fits a byte and the round trip is exact for
+/// every cell the port can place. Source: `…BlockEntity.java:190-203`.
+#[must_use]
+pub fn flare_encode(origin: [i32; 3], target: [i32; 3]) -> i32 {
+    let axis = |value: i32, centre: i32| (value - centre) & 0xFF;
+    (axis(target[0], origin[0]) << 16)
+        | (axis(target[1], origin[1]) << 8)
+        | axis(target[2], origin[2])
+}
+
+/// The cell an offset pair encodes, read back as three signed bytes — the same
+/// arithmetic upstream's `decodePosition` performs, so a stored offset means the
+/// cell upstream would have restored.
+#[must_use]
+pub fn flare_decode(origin: [i32; 3], encoded: i32) -> [i32; 3] {
+    let byte = |shift: u32| ((encoded >> shift) & 0xFF) as u8 as i8;
+    [
+        origin[0] + i32::from(byte(16)),
+        origin[1] + i32::from(byte(8)),
+        origin[2] + i32::from(byte(0)),
+    ]
+}
+
+/// The children a reloaded lantern keeps: those whose light is still there.
+///
+/// Upstream stores its child positions in the block entity's own NBT
+/// (`lights`, an `IntArrayTag`) and, on load, trusts them; `checkNextChildLight`
+/// then drops any whose block is no longer `invisible_light`. The pin has no
+/// per-block-entity saved data a port may read at this tier, so the port reads
+/// the stored lights back from the chunk instead: `still_present` is the
+/// game-side test (the block at that cell is still the lantern's light).
+/// A cell in an unloaded chunk answers `true` — the port keeps the entry, which
+/// is the same rule the 100-tick prune applies.
+#[must_use]
+pub fn flare_restore<F>(origin: [i32; 3], stored: &[i32], still_present: F) -> Vec<[i32; 3]>
+where
+    F: Fn([i32; 3]) -> bool,
+{
+    stored
+        .iter()
+        .copied()
+        .map(|encoded| flare_decode(origin, encoded))
+        .filter(|pos| still_present(*pos))
+        .collect()
 }
 
 /// Whether a block id names the lantern (as opposed to either blocking light).
@@ -469,12 +620,23 @@ pub fn pearl_charges(removed: usize, max: u32, damage: u32) -> u32 {
     removed.min(left) as u32
 }
 
+/// Whether the stack is already spent: its damage has reached (or somehow passed)
+/// the maximum, so upstream's loop, which stops on an empty `ItemStack`, cannot
+/// run at all. A maximum of zero is durability disabled and is never spent; a
+/// damage above the maximum is an inconsistent worn state that is treated as
+/// spent rather than as a wrapped, enormous budget.
+#[must_use]
+pub fn pearl_is_spent(max: u32, damage: u32) -> bool {
+    max != 0 && damage >= max
+}
+
 /// Which in-range lights a pearl removes and what the use costs.
 ///
 /// Upstream walks the cube and returns early as soon as the stack empties, so a
 /// worn pearl can only remove as many lights as it has charges left. The port
 /// keeps that ordering: it removes the first `charges` of the in-range lights,
-/// never touching a light outside the player's 31-block cube.
+/// never touching a light outside the player's 31-block cube. A spent pearl
+/// removes nothing and costs nothing, because the use never gets to run.
 #[must_use]
 pub fn pearl_removals(
     center: [i32; 3],
@@ -482,6 +644,9 @@ pub fn pearl_removals(
     max: u32,
     damage: u32,
 ) -> (Vec<[i32; 3]>, u32) {
+    if pearl_is_spent(max, damage) {
+        return (Vec::new(), 0);
+    }
     let in_range: Vec<[i32; 3]> = lights
         .iter()
         .copied()
@@ -926,6 +1091,59 @@ mod tests {
         assert_eq!(charges, 0);
     }
 
+    // ---- the pearl's charge exhaustion (0.2.9) --------------------------------------
+
+    #[test]
+    fn a_spent_pearl_spends_nothing_and_removes_nothing() {
+        // Upstream's loop stops the moment the stack empties: a pearl whose damage has
+        // reached its maximum is gone, so it cannot be used again at all.
+        assert!(pearl_is_spent(PEARL_DURABILITY, PEARL_DURABILITY));
+        assert!(!pearl_is_spent(PEARL_DURABILITY, PEARL_DURABILITY - 1));
+        // Durability disabled (`max == 0`) is never spent, exactly as the config asks.
+        assert!(!pearl_is_spent(0, 0));
+        assert!(!pearl_is_spent(0, 77));
+    }
+
+    #[test]
+    fn a_pearl_with_one_charge_left_clears_one_light_then_leaves_the_hand() {
+        let center = [0, 201, 0];
+        let lights = vec![[1, 201, 0], [2, 201, 0], [3, 201, 0]];
+        let before = PEARL_DURABILITY - 1;
+        let (removed, charges) = pearl_removals(center, &lights, PEARL_DURABILITY, before);
+        // The last charge buys exactly one light, never three.
+        assert_eq!(removed, vec![[1, 201, 0]]);
+        assert_eq!(charges, 1);
+        // That spend empties the stack, which the glue then takes out of the hand.
+        assert!(pearl_is_spent(PEARL_DURABILITY, before + charges));
+        // A charge already above the maximum says the worn state is inconsistent: the
+        // pearl is spent rather than "negative charges left" wrapping into a huge budget.
+        assert!(pearl_is_spent(PEARL_DURABILITY, PEARL_DURABILITY + 3));
+    }
+
+    #[test]
+    fn a_full_pearl_removes_every_in_range_light_at_one_charge_each() {
+        let center = [0, 201, 0];
+        let lights = vec![[1, 201, 0], [-2, 202, 3], [15, 186, -15], [16, 201, 0]];
+        let (removed, charges) = pearl_removals(center, &lights, PEARL_DURABILITY, 0);
+        assert_eq!(
+            removed,
+            vec![[1, 201, 0], [-2, 202, 3], [15, 186, -15]],
+            "the 16-block-away light is outside the 31-block cube"
+        );
+        assert_eq!(charges, 3);
+        assert!(!pearl_is_spent(PEARL_DURABILITY, charges));
+    }
+
+    #[test]
+    fn a_pearl_over_its_cap_is_spent_and_removes_nothing() {
+        let center = [0, 201, 0];
+        let lights = vec![[1, 201, 0]];
+        let (removed, charges) =
+            pearl_removals(center, &lights, PEARL_DURABILITY, PEARL_DURABILITY + 1);
+        assert!(removed.is_empty(), "a spent pearl has no budget to spend");
+        assert_eq!(charges, 0);
+    }
+
     // ---- the feral-lantern spawner interaction (0.2.5) ------------------------------
 
     #[test]
@@ -1016,5 +1234,136 @@ mod tests {
         )];
         assert!(!siege_veto("minecraft:overworld", [160, 201, 0], &lights));
         assert!(!siege_veto("minecraft:the_end", [0, 201, 0], &lights));
+    }
+    // ---- flare child-light persistence (0.2.8) --------------------------------------
+
+    #[test]
+    fn a_child_light_encodes_its_offset_in_three_signed_bytes() {
+        // The offsets are relative to the lantern and each axis is masked to one
+        // byte, exactly upstream's `((x & 0xFF) << 16) + ((y & 0xFF) << 8) + (z & 0xFF)`.
+        let origin = [0, 201, 0];
+        assert_eq!(flare_encode(origin, [1, 201, 3]), 0x00_01_00_03);
+        assert_eq!(flare_decode(origin, 0x00_01_00_03), [1, 201, 3]);
+        // A negative offset keeps its two's-complement byte and reads back signed.
+        assert_eq!(flare_encode(origin, [-6, 201, -6]), 0x00_FA_00_FA);
+        assert_eq!(flare_decode(origin, 0x00_FA_00_FA), [-6, 201, -6]);
+        // The byte form is what makes the offsets work: `decode` reads each byte as
+        // `i8`, so an offset of -199 (±) is outside its range and wraps — which is
+        // why every cell `flare_offsets` yields (|d| <= 16) is the only safe input.
+        assert_eq!(
+            flare_decode(origin, flare_encode(origin, [16, 201, -16])),
+            [16, 201, -16]
+        );
+    }
+
+    #[test]
+    fn a_child_light_offset_survives_the_round_trip_for_every_radius_cell() {
+        let origin = [160, 200, -32];
+        for offset in flare_offsets() {
+            let target = [
+                origin[0] + offset[0],
+                origin[1] + offset[1],
+                origin[2] + offset[2],
+            ];
+            let encoded = flare_encode(origin, target);
+            assert_eq!(
+                flare_decode(origin, encoded),
+                target,
+                "offset {offset:?} did not round-trip"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reloaded_lantern_keeps_the_children_whose_light_is_still_there() {
+        let origin = [0, 201, 0];
+        let kept = [6, 201, 0];
+        let replaced = [0, 201, 6];
+        let stored = vec![flare_encode(origin, kept), flare_encode(origin, replaced)];
+        // The second cell no longer holds the lantern's light: something else
+        // took it, which upstream's `checkNextChildLight` then drops.
+        let restored = flare_restore(origin, &stored, |pos| pos == kept);
+        assert_eq!(restored, vec![kept]);
+    }
+
+    #[test]
+    fn a_lantern_in_an_unloaded_chunk_keeps_every_child_it_recorded() {
+        let origin = [0, 201, 0];
+        let child = [3, 201, 3];
+        let stored = vec![flare_encode(origin, child)];
+        // `None` is "the chunk is not loaded": keep the entry, as the prune does.
+        let restored = flare_restore(origin, &stored, |_| true);
+        assert_eq!(restored, vec![child]);
+    }
+
+    #[test]
+    fn the_flare_section_round_trips_through_the_world_file() {
+        let mut flares = Vec::new();
+        upsert_flare(&mut flares, "minecraft:overworld", [0, 201, 0]);
+        let mut flare = take_flare(&mut flares, "minecraft:overworld", [0, 201, 0])
+            .expect("the lantern is registered");
+        flare.children.push([6, 201, 0]);
+        flare.children.push([-6, 201, 0]);
+        flare.ticks = 42;
+        flare.cursor = 7;
+        upsert_flare(&mut flares, "minecraft:overworld", [160, 200, -32]);
+        flares.push(flare);
+
+        let text = format_flares(&flares);
+        let back = parse_flares(&text);
+        assert_eq!(back, flares, "the flare registry must survive its own file");
+    }
+
+    #[test]
+    fn a_malformed_flare_line_is_ignored_not_guessed() {
+        let text = "garbage\n\nminecraft:overworld\t0\t201\t0\n";
+        assert!(parse_flares(text).is_empty());
+    }
+
+    // ---- the readout's operator gate and path-free problems (0.2.10) ----------------
+
+    #[test]
+    fn the_readout_is_operator_only_at_gamemaster_level() {
+        // The detailed readout names every placed light's dimension and
+        // coordinates, so it is an operator surface (level 2, as `/data` is):
+        // below it the caller gets the generic refusal and nothing else.
+        assert_eq!(READOUT_LEVEL, 2);
+        assert!(!readout_permitted(0));
+        assert!(!readout_permitted(1));
+        assert!(readout_permitted(2));
+        assert!(readout_permitted(4));
+        assert_eq!(READOUT_DENIED, "torchmaster: operators only");
+        assert!(
+            !READOUT_DENIED.contains('/'),
+            "the refusal names no path and no coordinate"
+        );
+    }
+
+    #[test]
+    fn file_problems_name_the_file_never_a_host_path() {
+        // The readout is player-facing, so a world-file failure must name the
+        // bare file (`lights.tsv`), never the host path it was read from.
+        for (problem, want) in [
+            (
+                file_problem("read", STORE_FILE_NAME, "Is a directory (os error 21)"),
+                "read lights.tsv: Is a directory (os error 21)",
+            ),
+            (
+                file_problem("write", FLARE_FILE_NAME, "Permission denied (os error 13)"),
+                "write flares.tsv: Permission denied (os error 13)",
+            ),
+            (
+                file_problem("create", STORE_DIR_NAME, "Permission denied (os error 13)"),
+                "create torchmaster: Permission denied (os error 13)",
+            ),
+        ] {
+            assert_eq!(problem, want);
+            assert!(!problem.contains("/home/"), "{problem}");
+            assert!(!problem.contains(".sock"), "{problem}");
+            assert!(!problem.starts_with('/'), "{problem}");
+        }
+        assert_eq!(STORE_FILE_NAME, "lights.tsv");
+        assert_eq!(FLARE_FILE_NAME, "flares.tsv");
+        assert_eq!(STORE_DIR_NAME, "torchmaster");
     }
 }

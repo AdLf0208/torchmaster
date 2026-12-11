@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mod_api::{
-    self, BlockChangedEvent, BlockState, BlockUpdateFlags, Command, EquipmentSlot,
+    self, BlockChangedEvent, BlockState, BlockUpdateFlags, ChunkLoadEvent, Command, EquipmentSlot,
     FinalizeSpawnEvent, Flow, Hand, Hooks, Host, HostSide, InteractionResult, ItemPart, LevelHost,
     LevelRef, LevelTickPostEvent, LightLayer, PhantomSpawnResult, PlayerSpawnPhantomsEvent,
     PotentialSpawnsEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
@@ -36,17 +36,26 @@ use mod_api::{
 };
 
 use runtime::{
-    FLARE_HARD_CAP, FLARE_MIN_LIGHT, FLARE_TICK_RATE, FROZEN_PEARL, Flare, INVISIBLE_LIGHT, Light,
-    LightKind, PEARL_RADIUS, RADIUS, blocks, count_line, format_lights, is_flare_block,
-    is_invisible_light, is_residual_light, light_lines, next_candidate, parse_lights,
-    pearl_removals, phantom_veto, remove, should_place, siege_veto, spawner_light_suppresses,
-    take_flare, upsert, upsert_flare,
+    FLARE_FILE_NAME, FLARE_HARD_CAP, FLARE_MIN_LIGHT, FLARE_TICK_RATE, FROZEN_PEARL, Flare,
+    INVISIBLE_LIGHT, Light, LightKind, PEARL_RADIUS, RADIUS, READOUT_DENIED, READOUT_LEVEL,
+    STORE_DIR_NAME, STORE_FILE_NAME, blocks, count_line, file_problem, flare_restore,
+    format_flares, format_lights, is_flare_block, is_invisible_light, is_residual_light,
+    light_lines, next_candidate, parse_flares, parse_lights, pearl_removals, phantom_veto,
+    readout_permitted, remove, should_place, siege_veto, spawner_light_suppresses, take_flare,
+    upsert, upsert_flare,
 };
 
 /// The lights live in `<world>/torchmaster/lights.tsv`, the path the retired bundle used,
 /// so a world that already has that file keeps its lights.
-const STORE_DIR: &str = "torchmaster";
-const STORE_FILE: &str = "lights.tsv";
+const STORE_DIR: &str = STORE_DIR_NAME;
+const STORE_FILE: &str = STORE_FILE_NAME;
+
+/// The Feral Flare Lanterns live in their own file: a lantern carries per-instance
+/// state (`ticks`, `cursor`, its children) the light rows have no room for.
+const FLARE_FILE: &str = FLARE_FILE_NAME;
+
+/// A chunk is 16 blocks on a side; a `chunk_load`-restored lantern sits inside it.
+const CHUNK: i32 = 16;
 
 /// Upstream checks every light on every tick; the port prunes every five seconds (100
 /// ticks) instead, which only widens the window in which a removed block in an unloaded
@@ -253,10 +262,68 @@ impl Hooks for Mod {
             .as_deref()
             .map(read_lights)
             .unwrap_or_default();
+        let (lanterns, flare_problem) = host
+            .world_dir()
+            .as_deref()
+            .map(read_flares)
+            .unwrap_or_default();
         let mut store = self.store.lock().expect(LOCK);
         store.lights = loaded;
+        store.flares = lanterns;
         store.dirty = false;
-        store.problem = problem;
+        store.problem = problem.or(flare_problem);
+    }
+
+    /// A chunk came into the world: the lanterns it holds are registered again, with the
+    /// child lights whose cells still carry them.
+    ///
+    /// A lantern is a block entity upstream and carries its `childLights` in its own NBT
+    /// (`FeralFlareLanternBlockEntity.java:131-159`), so a reload restores them with the
+    /// block. The pin has no per-block-entity saved data a port may read at this level, and
+    /// a chunk loaded from disk does not fire `block_changed`, so the port keeps its own
+    /// lantern file and reconciles it here: every stored lantern inside this chunk is
+    /// re-registered, keeping only the children whose cell is still `invisible_light`
+    /// (a cell in an unloaded chunk is kept, as the 100-tick prune does; a cell something
+    /// else took is dropped, as upstream's `checkNextChildLight` drops it).
+    fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut ChunkLoadEvent<'_>) {
+        let dimension = event.dimension;
+        let [chunk_x, chunk_z] = event.chunk;
+        let min = [chunk_x * CHUNK, i32::MIN, chunk_z * CHUNK];
+        let max = [min[0] + CHUNK - 1, i32::MAX, min[2] + CHUNK - 1];
+        let game: &dyn Host = host;
+        let Some(level) = host.levels().list_levels().into_iter().find(|level| {
+            level
+                .dimension()
+                .id(&*host)
+                .is_some_and(|id| id == dimension)
+        }) else {
+            return;
+        };
+        let mut store = self.store.lock().expect(LOCK);
+        let mut restored = Vec::new();
+        store.flares.retain(|flare| {
+            let inside = flare.dimension == dimension
+                && (min[0]..=max[0]).contains(&flare.pos[0])
+                && (min[2]..=max[2]).contains(&flare.pos[2]);
+            if !inside {
+                return true;
+            }
+            let encoded: Vec<i32> = flare
+                .children
+                .iter()
+                .map(|child| runtime::flare_encode(flare.pos, *child))
+                .collect();
+            let mut kept = flare.clone();
+            kept.children = flare_restore(flare.pos, &encoded, |pos| {
+                level
+                    .block(game, pos)
+                    .is_none_or(|block| is_invisible_light(&block.id(game)))
+            });
+            restored.push(kept);
+            false
+        });
+        store.flares.extend(restored);
+        store.dirty = true;
     }
 
     /// The world's own phases: write the registry before the world goes away, and forget it
@@ -265,6 +332,7 @@ impl Hooks for Mod {
         match event.phase {
             WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed => {
                 save(&self.store, host.world_dir());
+                save_flares(&self.store, host.world_dir());
             }
             WorldPhase::WorldOpenFailed => {
                 let mut store = self.store.lock().expect(LOCK);
@@ -326,19 +394,29 @@ impl Hooks for Mod {
         let dirty = store.dirty;
         drop(store);
         if dirty {
-            save(&self.store, world);
+            save(&self.store, world.clone());
+            save_flares(&self.store, world);
         }
     }
 
-    /// `/torchmaster` and `/torchmaster list` in the server's command tree. Reading the
-    /// registry is harmless, so both are open to every player; nothing here changes a light.
+    /// `/torchmaster` and `/torchmaster list` in the server's command tree, at the
+    /// gamemaster level: the detailed readout names every placed light's dimension
+    /// and coordinates (and the last file problem), so it is an operator surface.
+    /// A player below that level is answered with the one generic refusal.
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
-        event.commands.push(Command::new("torchmaster"));
-        event.commands.push(Command::new("torchmaster list"));
+        event
+            .commands
+            .push(Command::op("torchmaster", READOUT_LEVEL).denied_message(READOUT_DENIED));
+        event
+            .commands
+            .push(Command::op("torchmaster list", READOUT_LEVEL).denied_message(READOUT_DENIED));
     }
 
     /// The readout: the count, the lights themselves for `list`, and the last file problem.
-    /// This is where the removed `log::info!`/`log::warn!` lines went.
+    /// This is where the removed `log::info!`/`log::warn!` lines went. The source is
+    /// checked again here, server-side, so a caller that reaches the body by another
+    /// route (a function, a future dispatcher change) is still refused with the same
+    /// generic line and no coordinates or paths beyond it.
     fn run_mod_command(
         &self,
         host: &mut dyn ServerHost,
@@ -346,8 +424,20 @@ impl Hooks for Mod {
     ) -> Flow {
         let path: Vec<&str> = event.command.literals.iter().map(String::as_str).collect();
         let lines = match path.as_slice() {
-            ["torchmaster"] => readout(&self.store, false),
-            ["torchmaster", "list"] => readout(&self.store, true),
+            ["torchmaster"] => {
+                if !readout_permitted(event.source.permission().level()) {
+                    vec![READOUT_DENIED.to_owned()]
+                } else {
+                    readout(&self.store, false)
+                }
+            }
+            ["torchmaster", "list"] => {
+                if !readout_permitted(event.source.permission().level()) {
+                    vec![READOUT_DENIED.to_owned()]
+                } else {
+                    readout(&self.store, true)
+                }
+            }
             _ => return Flow::Continue,
         };
         for line in lines {
@@ -544,8 +634,47 @@ fn read_lights(world: &Path) -> (Vec<Light>, Option<String>) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
         Err(error) => (
             Vec::new(),
-            Some(format!("read {}: {error}", path.display())),
+            Some(file_problem("read", STORE_FILE, &error.to_string())),
         ),
+    }
+}
+
+/// The lantern file, parsed the same way the blocking lights are: a missing file is an
+/// empty registry and any other read error keeps the world playable.
+fn read_flares(world: &Path) -> (Vec<Flare>, Option<String>) {
+    let path = world.join(STORE_DIR).join(FLARE_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => (parse_flares(&text), None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+        Err(error) => (
+            Vec::new(),
+            Some(file_problem("read", FLARE_FILE, &error.to_string())),
+        ),
+    }
+}
+
+/// Write the lantern file. Kept beside the blocking lights' file so one world folder
+/// holds every piece of the mod's state.
+fn save_flares(store: &Mutex<Store>, world: Option<PathBuf>) {
+    let Some(world) = world else {
+        let mut store = store.lock().expect(LOCK);
+        store.problem = Some("no world folder to save the lanterns to".to_owned());
+        return;
+    };
+    let dir = world.join(STORE_DIR);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        store.lock().expect(LOCK).problem =
+            Some(file_problem("create", STORE_DIR, &error.to_string()));
+        return;
+    }
+    let path = dir.join(FLARE_FILE);
+    let text = {
+        let store = store.lock().expect(LOCK);
+        format_flares(&store.flares)
+    };
+    if let Err(error) = std::fs::write(&path, text) {
+        store.lock().expect(LOCK).problem =
+            Some(file_problem("write", FLARE_FILE, &error.to_string()));
     }
 }
 
@@ -560,7 +689,8 @@ fn save(store: &Mutex<Store>, world: Option<PathBuf>) {
     };
     let dir = world.join(STORE_DIR);
     if let Err(error) = std::fs::create_dir_all(&dir) {
-        store.lock().expect(LOCK).problem = Some(format!("create {}: {error}", dir.display()));
+        store.lock().expect(LOCK).problem =
+            Some(file_problem("create", STORE_DIR, &error.to_string()));
         return;
     }
     let path = dir.join(STORE_FILE);
@@ -575,7 +705,8 @@ fn save(store: &Mutex<Store>, world: Option<PathBuf>) {
             store.problem = None;
         }
         Err(error) => {
-            store.lock().expect(LOCK).problem = Some(format!("write {}: {error}", path.display()));
+            store.lock().expect(LOCK).problem =
+                Some(file_problem("write", STORE_FILE, &error.to_string()));
         }
     }
 }

@@ -1262,3 +1262,1514 @@ type-filtered `ctl entities 16 minecraft:zombie` count stays `> 0` (the same as 
 `SELFTEST=siege-lamp` inverts it to `EXIT:1`. This is an evidence-only change to the package (the
 pure rule already pins it), so flag it to the orchestrator rather than publishing a version whose
 only difference is its string.
+
+## In-game Dread Lamp siege differential (2026-11-24) — evidence only, no version
+
+Pin `0a875da91dbb…` / mixins `e59da909…`, unchanged **0.2.7** package. Per the 2026-11-21
+"an evidence-only slice is not a version" ruling, **no version, no publish, no package change**:
+the pure `siege_veto` rule already pins that a Dread Lamp never vetoes a siege, so only the
+in-game half of the coverage row was missing. Artefact: upstream 21.1.14
+`DreadLampEntityBlockingLight.shouldBlockVillageZombieRaid` returns `false` unconditionally,
+while `MegatorchEntityBlockingLight` uses its cubic `megaTorchRadius` (64).
+
+`tools/e2e.sh` gained phase **I3**, reusing phase I's open-sky village arena (five claimed bells
++ villagers at x=608..672, hard difficulty, midnight, night reset via noon-and-back): a Dread
+Lamp is placed at the village centre in place of the Mega Torch, and the type-filtered
+`ctl entities 16 minecraft:zombie` count is read each 100 ticks for up to three 900-tick
+windows. Parsed counts on the delivered bytes: **lamp = 1**, no-light I1 control = 1, Mega
+Torch I2 = 0 (the positive differential already in 0.2.7's log). So the lamp siege grows
+zombies exactly as the no-light control, and unlike the torch — the artefact's rule, in game.
+
+- **Counterfactual:** `SELFTEST=siege-lamp` inverts I3 to expect the Mega-Torch zero, saw
+  **1** zombies against a control of 1, printed `FAIL: SELFTEST: expected the Dread Lamp to
+  veto the raid (0 zombies), saw 1 vs control 1` and ended **`EXIT:1`**. Log kept at
+  `ports/_shared/evidence/torchmaster-e2e/siege/e2e-selftest-siege-lamp.log` (subfolder, so
+  the strict top-level set is unchanged). Default `e2e.log` ends `PASS + EXIT:0` with
+  `siege 1 -> 0 (mega torch) and lamp_siege=1 (dread lamp)`.
+- **Gates:** `check-e2e-logs.py torchmaster-e2e --strict` → `logs=7 ok=7`;
+  `verify-sdk-package.py torchmaster` → **1/1**. Delivered `torchmaster.hmod` is byte-identical:
+  **45,716 B**, SHA-256 **`98c23932949e573de647256284a45cd7687ec97d6d9281ef7d37ba796a7e7ff6`**,
+  44 entries — no rebuild, no manifest/version/doc/registry/PR change. Only `tools/e2e.sh`,
+  this note and the two evidence logs were added/changed.
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — harness only)
+
+## In-game Dread Lamp siege differential at `11cd443` (2026-12-10) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. This slice is evidence-only (the 2026-11-21 ruling): the
+pure `siege_veto` rule already pins that a Dread Lamp never vetoes a village siege, so no
+version bump, no publish and no package change — only the in-game legs at this pin were
+missing. The pin surface carries the stamped hook (`hook:village_siege` in
+`ports/_shared/sdk/11cd443/surface.json`; `crates/horizon-mod-vocab/src/hooks/native_village_siege.rs`),
+and the artefact rule is unchanged: upstream 21.1.14
+`DreadLampEntityBlockingLight.shouldBlockVillageZombieRaid` returns `false` unconditionally,
+while the Mega Torch's cubic `megaTorchRadius` (64) returns true.
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`siege-lamp-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`siege-lamp-clippy.log`, `siege-lamp-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`siege-lamp-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`siege-lamp-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`siege-lamp-native-build.log`) |
+
+**In game on the delivered bytes** (`tools/e2e.sh`, phase I3; logs in the same evidence dir):
+
+```
+PASS: control=4, torch=0, outside=3, after_break=4 monsters; lamp_control=4, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=67; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 4 -> 0 zombies beside a lit lantern;
+      phantom 1 -> 0 near an insomniac player;
+      siege 2 -> 0 (mega torch) and lamp_siege=1 (dread lamp) zombies in the village;
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e.log`): the no-light I1 control grew **2** zombies; the Mega Torch
+  (I2) held the type-filtered `ctl entities 16 minecraft:zombie` count at **0**; a Dread Lamp
+  at the village centre (I3) grew **1** zombie in window 1 (after 400 ticks) — `> 0`, the same
+  as the no-light control and the opposite of the torch. Parsed counts, never absence of error.
+- **Counterfactual** (`SELFTEST=siege-lamp`, `e2e-selftest-siege-lamp.log`): inverted I3 to
+  expect the Mega-Torch zero, saw **1** zombie against a control of **1**, printed
+  `FAIL: SELFTEST: expected the Dread Lamp to veto the raid (0 zombies), saw 1 vs control 1`
+  and ended **`EXIT:1`**.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`**. No screenshot
+oracle exists for this leg (headless `--offscreen` count assertion), so no visual check is
+claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Village-siege veto: a Mega Torch within `megaTorchRadius` of the attempted spawn stops the raid | tested (e2e phase I2 at `11cd443`, count `2 -> 0`) |
+| A Dread Lamp never vetoes a siege (`shouldBlockVillageZombieRaid` always false) | tested (e2e phase I3 at `11cd443`, lamp count `1 > 0` vs control `2`; `SELFTEST=siege-lamp` `FAIL`/`EXIT:1`; plus the 3 pure unit tests) |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+| Child-light persistence across a world restart | `blocked(persistence)`; residual lights are cleanable with the pearl |
+
+## Next slice
+
+**Family:** the in-game Dread Lamp differential for phantom spawns (evidence-only candidate,
+mirroring this slice).
+**Gap line:** the 0.2.6 coverage row "The veto is category- and dimension-specific (a Dread
+Lamp never vetoes, …) | tested (2 pure unit tests)" — the in-game half for phantoms is
+missing; the unit test `a_dread_lamp_does_not_veto_a_phantom_spawn` pins the pure rule.
+**Tier fit:** `logic` — the same stamped `player_spawn_phantoms` hook and registry as phase H;
+reuse phase H's open-sky insomniac-player arena with a Dread Lamp in range instead of the
+Mega Torch.
+**In-game assertion:** with a Dread Lamp placed within 64 blocks of an insomniac player,
+assert the type-filtered `ctl entities 48 minecraft:phantom` count (health `> 0`) stays
+`> 0`, the same as the no-light H1 control; `SELFTEST=phantom-lamp` inverts it to
+`FAIL`/`EXIT:1`. Evidence-only if the pure rule stays unchanged — flag to the orchestrator
+rather than publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## In-game Dread Lamp phantom differential at `11cd443` (2026-12-10) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): the pure
+`phantom_veto` rule already pins that a Dread Lamp never vetoes a phantom spawn, so no
+version bump, no publish and no package change — only the in-game half of the 0.2.6
+coverage row was missing.
+
+**Surface (confirmed, not assumed).** `hook:player_spawn_phantoms` is stamped at this pin
+(`ports/_shared/sdk/11cd443/surface.json:40275`, `contract: replace`, doc at `:40277`:
+"`Deny` stops the attempt"); the declaration is
+`ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/hooks/player_spawn_phantoms.rs:9-16`
+(server, `out = "result"`, `cancellable = false`) and the dispatch
+(`crates/horizon-mod-vocab/generated/mod_api_generated.rs:18708-18709`) takes the first
+mod's `Some(..)`. The port's rule: `src/runtime.rs:159` (`PHANTOM_RADIUS = RADIUS = 64`),
+`:167-168` (`phantom_veto` = `blocks(dimension, "monster", pos, lights, PHANTOM_RADIUS)`),
+`:105-110` (the Dread Lamp matches every category except `monster`/`misc`, so it can never
+match `"monster"`), and `src/lib.rs:139-142` (`Some(Deny)` only when `phantom_veto` holds,
+else `None`). No `blocked(...)`: the surface matches the code exactly.
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`, `BUILD_LOCAL` unset; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`phantom-lamp-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`phantom-lamp-clippy.log`, `phantom-lamp-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`phantom-lamp-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`phantom-lamp-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`phantom-lamp-native-build.log`) |
+
+**In game on the delivered bytes** (`tools/e2e.sh`, phase H3 added after H2; logs in the
+same evidence dir). H3 reuses phase H's open-sky insomniac-player arena (player at
+480,201,0, midnight frozen, `time_since_rest` seeded): with the Mega Torch removed, a
+Dread Lamp is placed at 490,208,0 — 10 blocks from the player, inside the artefact's
+64 — the `/torchmaster` readout confirms `1 dreadlamp` registered, existing phantoms are
+killed, and the type-filtered `ctl entities 48 minecraft:phantom` count (health `> 0`) is
+read over the same 5200-tick window discipline as H1/H2.
+
+```
+PASS: control=8, torch=0, outside=8, after_break=8 monsters; lamp_control=4, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=71; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 3 -> 0 zombies beside a lit lantern;
+      phantom 2 -> 0 near an insomniac player and lamp_phantom=1 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=4 (dread lamp) zombies in the village;
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-phantom-lamp.log`): H1 no-light control grew **2** phantoms; the
+  Mega Torch (H2) held the count at **0**; the Dread Lamp (H3) grew **1** phantom after
+  2400 ticks — `> 0`, the same class as the control and the opposite of the torch.
+  Parsed counts, never absence of error.
+- **Counterfactual** (`SELFTEST=phantom-lamp`, `e2e-selftest-phantom-lamp.log`): inverted
+  H3 to expect the Mega-Torch zero, saw **3** phantoms against a control of **1**, printed
+  `FAIL: SELFTEST: expected the Dread Lamp to veto phantoms (0 phantoms), saw 3 vs control 1`
+  and ended **`EXIT:1`**.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`**. Headless
+count assertion; no screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Phantom spawn veto: a Mega Torch within 64 of an insomniac player stops phantoms | tested (e2e phase H2 at `11cd443`, count `2 -> 0` in the H3 run's log) |
+| A Dread Lamp never vetoes a phantom spawn (monster category only) | tested (e2e phase H3 at `11cd443`, lamp count `1 > 0` vs control `2`; `SELFTEST=phantom-lamp` `FAIL`/`EXIT:1`; plus the pure unit tests `a_dread_lamp_does_not_veto_a_phantom_spawn` and the dimension/range tests) |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+| Child-light persistence across a world restart | `blocked(persistence)`; residual lights are cleanable with the pearl |
+
+## Next slice
+
+**Family:** re-verification of child-light persistence across a world restart at
+`11cd443` (evidence-only unless the pin now rebuilds the registry on load).
+**Gap line:** coverage row "Child-light persistence across a world restart |
+`blocked(persistence)`; residual lights are cleanable with the pearl" — measured at the
+retired pin, where `block_changed` does not fire for blocks loaded from disk.
+**Tier fit:** `logic` — the lantern/pearl/registry machinery already exists; this only
+re-checks the load path at the new pin (a `blocked(...)` slice is re-checked at every new
+pin before other work is scheduled).
+**In-game assertion:** let a feral lantern write `torchmaster:invisible_light` cells in
+the sealed box, quit and relaunch the same world, then read
+`ctl blocks <box> | jq -r '.counts["torchmaster:invisible_light"]'` (still `> 0` from
+disk) and `/torchmaster` (does the lantern re-register?); break the lantern / use a
+Frozen Pearl and assert the residual count reaches `0` exactly as before.
+`SELFTEST=persist` inverts the post-restart count assertion to `FAIL`/`EXIT:1`.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Child-light persistence across a world restart at `11cd443` (2026-12-10) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): no version
+bump, no publish and no package change — this slice re-checks the `blocked(persistence)`
+coverage row at the new pin, as the campaign rule requires for a blocked slice.
+
+**What `blocked(persistence)` meant.** The 0.2.3 coverage row (line 764 above) records it
+exactly: "the block registry is rebuilt from `block_changed`, which does not fire for
+blocks loaded from disk". The mechanism that replaced that assumption is in the shipped
+code: `server_started` loads both world files (`src/lib.rs:257-273`, `read_lights` at
+`:607-617` and `read_flares` at `:621-631` over `<world>/torchmaster/{lights,flares}.tsv`),
+`world_lifecycle` saves both on `WorldCloseFinal`/`WorldCloseFailed` (`:329-334`), the
+100-tick prune in `level_tick_post` flushes a dirty registry (`:391-397`), and `chunk_load`
+(`:286-325`; hook stamped at this pin, `ports/_shared/sdk/11cd443/surface.json:8100`)
+reconciles a stored lantern against the cells its chunk actually holds, keeping only
+children whose cell is still `torchmaster:invisible_light` (the pure rule is
+`runtime::flare_restore`, `src/runtime.rs:447-457`; the file codec is `:352-404`). Breaking
+a lantern removes its restored children through `block_changed` (`src/lib.rs:238-251`) and
+the removal queue in `tick_flares` (`:482-492`). The Frozen Pearl needs no registry at all:
+it scans loaded blocks directly (`src/lib.rs:541-554`).
+
+**Measured during the run (recorded, not fixed here).** The periodic save lags new
+children: `flares.tsv` read back before the quit held 8 children at `ticks=41`, because
+`tick_flares` appends a placed child (`src/lib.rs:502-507`) without setting `store.dirty`,
+so only a later `block_changed`/`chunk_load`/prune flush persists it. The close save is
+unconditional and complete — after `ctl quit` the same file held `ticks=142` and 28
+children — so a normal restart is exact; only an unclean kill between prune flushes could
+leave chunk-saved lights the registry no longer owns (the pearl's residual case). No cells
+vanished on load, so the brief's fix condition did not trigger: no Rust change, no bump.
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`, `BUILD_LOCAL` unset; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`persist-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`persist-clippy.log`, `persist-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`persist-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`persist-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-… built`, `EXIT:0` (`persist-native-build.log`) |
+
+**In game on the delivered bytes** (`tools/e2e.sh`, new phase J after I3; logs in the same
+evidence dir). J seals arena A, places a feral lantern at 0,201,0 and a Mega Torch above
+the roof at 0,210,0, waits 120 ticks, reads the parsed count, quits the game, relaunches
+the **same** world folder, re-reads the count and `/torchmaster`, and breaks the relaunched
+lantern:
+
+```
+PASS: control=4, torch=0, outside=4, after_break=4 monsters; lamp_control=12, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=69; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 5 -> 0 zombies beside a lit lantern;
+      phantom 2 -> 0 near an insomniac player and lamp_phantom=4 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=1 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the
+      relaunched lantern; /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-persist.log`): before the quit the box held **14** invisible lights
+  and `/torchmaster` read `1 blocking light: 1 megatorch`; after quit + relaunch of the
+  same world the parsed `ctl blocks` count was **20** (the restored lantern, ticks/cursor
+  included, kept placing during the post-relaunch waits) and the readout agreed exactly.
+  Breaking the relaunched lantern took the residual count to **0**, which proves the
+  restored children registry, not just the blocks on disk. All prior phases (siege,
+  phantom, spawner, pearl, flare, both vetoes, drops, every readout) stayed green in the
+  same run.
+- **Counterfactual** (`SELFTEST=persist`, `e2e-selftest-persist.log`): inverted the
+  post-restart count, saw **21** lights against a pre-quit count of 14, printed
+  `FAIL: SELFTEST: expected no invisible light after relaunch, saw 21 (before 14)` and
+  ended **`EXIT:1`**.
+- **Harness rename:** E3's chunk-reload counterfactual moved from `SELFTEST=persist` to
+  `SELFTEST=persist-chunk` so `persist` denotes this restart leg (the earlier E3 log keeps
+  its historical name in `evidence/torchmaster-e2e/`). The renamed leg was re-run:
+  `FAIL: SELFTEST: expected the replaced child to survive as a light, saw 0` + `EXIT:1`
+  (`e2e-selftest-persist-chunk.log`).
+- **Gates:** `check-slice.py torchmaster --strict` → exit 0; `check-e2e-logs.py
+  torchmaster --strict` → `logs=14 ok=14`, exit 0 (re-run after this note below).
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`**. Headless
+parsed counts only; no screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Child-light persistence across a world restart: lantern writes cells, quit + relaunch same world, count still `> 0` from disk, readout agrees, break cleans to `0` | tested (e2e phase J at `11cd443`, count `14 -> 20`, readout `1 megatorch` before and after, residual `0`; `SELFTEST=persist` `FAIL`/`EXIT:1`) |
+| Child-light registry reconciled on chunk load (E3) | tested (default leg green at `11cd443`; `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+| Periodic flare-registry flush lags newly placed children until a dirty flush or world close (measured above) | recorded limitation; normal restart exact via the close save; pearl cleans any orphaned residual |
+
+## Next slice
+
+**Family:** blocking-light veto persistence across a world restart (the functional half
+of `lights.tsv` at `11cd443`).
+**Gap line:** phase J proved the post-relaunch `/torchmaster` readout agrees with the
+pre-quit state, but that the restored Mega Torch still *vetoes* is only proven pre-restart
+(phase A2); the coverage row "Child-light persistence … | tested" closes the lantern half,
+not the veto half.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`),
+no new API; evidence-only if the pure rule stays unchanged.
+**In-game assertion:** with a Mega Torch above the sealed box's roof, quit and relaunch
+the same world, then assert the parsed monster count in that box stays `0` over 400 ticks
+while the box 160 blocks away still spawns `> 0` with the same torch placed;
+`SELFTEST=persist-veto` inverts the vetoed-box assertion to `FAIL`/`EXIT:1`. Flag to the
+orchestrator rather than publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Blocking-light veto persistence across a world restart at `11cd443` (2026-12-10) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase J proved
+the post-relaunch `/torchmaster` readout agrees with the pre-quit state, but that the restored
+Mega Torch still *vetoes* was only proven pre-restart (phase A2). No version bump, no publish
+and no package change — the restored torch vetoed, so the brief's defect-fix condition did
+not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `potential_spawns`
+hook queries that restored registry through the same pure `runtime::blocks` rule as phase A2.
+The log records `lights.tsv` before and after the quit (`minecraft:overworld 0 210 0 megatorch`
+both times).
+
+**Harness (evidence only).** `tools/e2e.sh` gained phase **J2/J3** after J: the relaunched
+lantern is broken first (so its invisible lights cannot help), the restored Mega Torch above
+box A's roof still reads block light `0` in the room, monsters are cleared, and the parsed
+type-filtered `ctl entities` count (`box_mobs`) runs over 400 ticks in box A; then box B at
+160 blocks is rebuilt and must still spawn `> 0` with the same restored torch placed.
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`, `BUILD_LOCAL` unset; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`persist-veto-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`persist-veto-clippy.log`, `persist-veto-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`persist-veto-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`persist-veto-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`persist-veto-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=8, torch=0, outside=8, after_break=7 monsters; lamp_control=6, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=73; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 3 -> 0 zombies beside a lit lantern;
+      phantom 4 -> 0 near an insomniac player and lamp_phantom=3 (dread lamp);
+      siege 2 -> 0 (mega torch) and lamp_siege=1 (dread lamp) zombies in the village;
+      restart persistence 14 -> 23 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=4 monsters after relaunch;
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-persist-veto.log`): pre-restart A2 control grew **8** monsters; after
+  quit + relaunch of the same world, block light in box A still read `0` (the roof still
+  seals the restored torch's light out, so the zero is the hook, not light), the parsed
+  monster count in box A stayed **0 over 400 ticks**, and the far box 160 blocks away grew
+  **4** monsters after 80 ticks with the same restored torch placed — the differential that
+  makes the zero non-vacuous. All prior phases (siege, phantom, spawner, pearl, flare, E3,
+  both vetoes, drops, every readout, child-light persistence J) stayed green in the same run.
+- **Counterfactual** (`SELFTEST=persist-veto`, `e2e-selftest-persist-veto.log`): inverted the
+  J2 assertion, saw the restored torch hold the box at **0** against a pre-restart control
+  of 4, printed `FAIL: SELFTEST: expected a spawn despite the restored torch, saw none` and
+  ended **`EXIT:1`** (FAIL inside the gate tail). One earlier attempt at this leg died in
+  phase I setup with `EXIT:1` and no FAIL line under heavy parallel load; it was overwritten
+  by the re-run above, which reached the intended J2 assertion.
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run (`e2e-selftest-persist-chunk.log`):
+  `FAIL: SELFTEST: expected the replaced child to survive as a light, saw 0` + `EXIT:1`.
+- **Gates:** `check-slice.py torchmaster --strict` → exit 0; `check-e2e-logs.py torchmaster
+  --strict` → exit 0 (this slice's logs land in `evidence/torchmaster/repin-11cd443/`; the
+  `torchmaster-e2e` form was also re-run green).
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after). Headless parsed counts only; no screenshot oracle exists for this leg, so
+no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Blocking-light veto persistence across a world restart: Mega Torch above the sealed box's roof, quit + relaunch same world, parsed monster count stays `0` over 400 ticks while the box 160 blocks away spawns `> 0` | tested (e2e phases J2/J3 at `11cd443`, inbox `0` / far `4`, room block light `0` after relaunch; `SELFTEST=persist-veto` `FAIL`/`EXIT:1`) |
+| Child-light persistence across a world restart (phase J) and chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=persist` and `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic flare-registry flush lags newly placed children until a dirty flush or world close (recorded in the persistence section above) | unchanged recorded limitation; normal restart exact via the close save; pearl cleans any orphaned residual — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** Dread Lamp ambient-veto persistence across a world restart (the friendly-category
+half of `lights.tsv` at `11cd443`).
+**Gap line:** phase J2 proved the restored Mega Torch still vetoes monsters after relaunch,
+but the Dread Lamp's ambient veto (`box_bats`, phase B) is only proven pre-restart; both
+blocks share the same restored registry, so this is the unproven half of the same load path.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`) and
+the same `potential_spawns` query with the `ambient` category; no new API.
+**In-game assertion:** with a Dread Lamp at the sealed box's centre, quit and relaunch the
+same world, then assert the parsed bat count (`ctl entities 48` filtered to
+`minecraft:bat` in the box, the existing `box_bats` helper) stays `0` over 800 ticks while
+the far box 160 blocks away still grows `> 0` bats with the same lamp placed;
+`SELFTEST=persist-lamp-veto` inverts the vetoed-box assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than
+publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Dread Lamp ambient-veto persistence across a world restart at `11cd443` (2026-12-10) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase B proved
+the Dread Lamp's ambient (bat) veto pre-restart and phase J2/J3 proved the restored Mega
+Torch vetoes monsters after relaunch, but the restored lamp's ambient veto was unproven. No
+version bump, no publish and no package change — the restored lamp vetoed, so the brief's
+defect-fix condition did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `potential_spawns`
+hook queries that restored registry through the same pure `runtime::blocks` rule as phase B,
+with the `ambient` category. The log records `lights.tsv` around the second quit.
+
+**Harness (evidence only).** `tools/e2e.sh` gained phases **J4/J5** after J3: the Mega Torch
+above the roof is removed first (so the readout names only the lamp and its monster veto
+cannot mask the lamp's bat veto), a Dread Lamp is placed at box A's centre (as in B2), the
+game quits and relaunches the same world folder (as in J), and the parsed bat count
+(`box_bats`, the existing phase B helper) runs over 800 ticks in box A; then box B at 160
+blocks is rebuilt and must still grow `> 0` bats with the same restored lamp placed.
+
+**Measured during the run (recorded, not widened here).** `lights.tsv` read back before the
+second quit still named the removed Mega Torch (`minecraft:overworld 0 210 0 megatorch`), the
+same periodic-flush lag recorded for `flares.tsv` in the persistence section: the in-memory
+readout already read `1 dreadlamp`, the file was flushed by the unconditional close save, and
+after the quit the same file held exactly `minecraft:overworld 0 201 0 dreadlamp`. A normal
+restart is exact; only an unclean kill between prune flushes lags, as before.
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`, `BUILD_LOCAL` unset; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`persist-lamp-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`persist-lamp-clippy.log`, `persist-lamp-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`persist-lamp-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`persist-lamp-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`persist-lamp-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=4, torch=0, outside=4, after_break=3 monsters; lamp_control=8, lamp=0,
+      lamp_outside=9 bats, lamp_box_monsters=70; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 2 -> 0 zombies beside a lit lantern;
+      phantom 4 -> 0 near an insomniac player and lamp_phantom=1 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=3 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=4 monsters after relaunch;
+      restart lamp veto inbox=0 far=8 bats after second relaunch;
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-persist-lamp.log`): pre-restart B control grew **8** bats and the
+  pre-restart lamp leg held **0**; after the second quit + relaunch of the same world, the
+  lamp block survived at box A's centre, `/torchmaster` read
+  `torchmaster: 1 blocking light: 1 dreadlamp` (agreeing with the pre-quit readout), the
+  parsed bat count in box A stayed **0 over 800 ticks** (box census meanwhile held
+  monsters — creeper×27, skeleton×14, spider×13, zombie×16 — so spawning itself was live),
+  and the far box 160 blocks away grew **8** bats after 60 ticks with the same restored
+  lamp placed. All prior phases (siege, phantom, spawner, pearl, flare, E3, both vetoes,
+  drops, every readout, child-light persistence J, Mega-Torch veto persistence J2/J3)
+  stayed green in the same run.
+- **Counterfactual** (`SELFTEST=persist-lamp-veto`, `e2e-selftest-persist-lamp-veto.log`):
+  inverted the J4 assertion, saw the restored lamp hold the box at **0** bats against a
+  pre-restart control of 4, printed `FAIL: SELFTEST: expected a bat despite the restored
+  lamp, saw none` and ended **`EXIT:1`** (FAIL inside the gate tail).
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run (`e2e-selftest-persist-chunk.log`):
+  `FAIL: SELFTEST: expected the replaced child to survive as a light, saw 0` + `EXIT:1`.
+- **Gates:** `check-slice.py torchmaster --strict` → exit 0; `check-e2e-logs.py torchmaster
+  --strict` → exit 0 (`logs=19 ok=19`; this slice's logs land in
+  `evidence/torchmaster/repin-11cd443/`; the `torchmaster-e2e` form was also re-run green,
+  `logs=10 ok=10`). The gate first flagged the prior slice's
+  `e2e-selftest-persist-veto.log` as truncated with no `EXIT:` (file mtime predates this
+  slice); that leg was re-run under the current harness and restored to
+  `FAIL` + `EXIT:1` with its J2 assertion intact.
+- **Renamed legs intact (above):** `SELFTEST=persist-chunk` re-ran to
+  `FAIL` + `EXIT:1`.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after). Headless parsed counts only; no screenshot oracle exists for this leg, so
+no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Dread Lamp ambient-veto persistence across a world restart: lamp at the sealed box's centre, quit + relaunch same world, parsed bat count stays `0` over 800 ticks while the box 160 blocks away grows `> 0` | tested (e2e phases J4/J5 at `11cd443`, inbox `0` / far `8`, readout `1 dreadlamp` before and after the second relaunch; `SELFTEST=persist-lamp-veto` `FAIL`/`EXIT:1`) |
+| Blocking-light veto persistence (Mega Torch, phases J2/J3), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=persist-veto`, `SELFTEST=persist` and `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close (measured above on `lights.tsv`, as previously on `flares.tsv`) | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Restored Dread Lamp monster differential after a second restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase J4 proved
+the restored lamp holds bats at `0` and its census showed monsters in the same box, but no
+parsed assertion tied a `box_mobs > 0` count to the post-restart lamp phase. No version bump,
+no publish and no package change — the restored lamp did not veto monsters, so the brief's
+defect-fix condition did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `potential_spawns`
+hook queries that restored registry through the same pure `runtime::blocks` rule as phase B2,
+there with the `monster` category — the one category a Dread Lamp never matches.
+
+**Harness (evidence only).** `tools/e2e.sh` phase **J4** gained the parsed monster
+differential after the second relaunch, reusing the phase B/B2 rigs (`wait_for_mobs` /
+`box_mobs` / `box_bats`, no new arena): with only the restored Dread Lamp registered
+(readout `1 dreadlamp`), monsters are cleared, `box_mobs` must grow `> 0` within a 400-tick
+window while `box_bats` stays `0` over the same window, before the existing 800-tick bat
+veto leg.
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`, `BUILD_LOCAL` unset; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`lamp-monsters-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`lamp-monsters-clippy.log`, `lamp-monsters-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`lamp-monsters-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`lamp-monsters-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`lamp-monsters-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=4, torch=0, outside=4, after_break=4 monsters; lamp_control=4, lamp=0,
+      lamp_outside=8 bats, lamp_box_monsters=70; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 2 -> 0 zombies beside a lit lantern;
+      phantom 1 -> 0 near an insomniac player and lamp_phantom=4 (dread lamp);
+      siege 3 -> 0 (mega torch) and lamp_siege=1 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=2 monsters after relaunch;
+      restart lamp veto inbox=0 far=4 bats after second relaunch;
+      restart lamp monsters=5 in box A with only the lamp registered after second relaunch;
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-lamp-monsters.log`, kept from the prior agent's run on this harness):
+  after the second relaunch with only the Dread Lamp registered, the parsed monster count in
+  box A grew to **5 within 20 ticks** of the 400-tick `wait_for_mobs` window (the B2 rig polls
+  every 20 ticks and stops at the first `> 0`) while `box_bats` stayed **0** over the same
+  window; the readout agreed (`torchmaster: 1 blocking light: 1 dreadlamp` before and after
+  the second quit); the following 800-tick leg held bats at `0` and the far box grew **4** bats.
+  All prior phases (siege, phantom, spawner, pearl, flare, E3, both vetoes, drops, every
+  readout, child-light persistence J, Mega-Torch veto persistence J2/J3, lamp veto persistence
+  J4/J5) stayed green in the same run.
+- **Counterfactual** (`SELFTEST=persist-lamp-monsters`, `e2e-selftest-persist-lamp-monsters.log`):
+  inverted only the J4 monster assertion. Two earlier attempts at this leg died before J4 in
+  the stochastic H3/I3 lamp windows (`EXIT:1` at the siege-lamp resp. phantom-lamp zero-win
+  assertions — each log overwritten by the next attempt, as in the persist-veto slice); the
+  kept run reached J4, saw **12** monsters / **0** bats with only the restored lamp, printed
+  `FAIL: SELFTEST: expected no monster despite the restored lamp, saw 12` and ended
+  **`EXIT:1`** (FAIL inside the gate tail).
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run fresh on this harness
+  (`e2e-selftest-persist-chunk.log`): `FAIL: SELFTEST: expected the replaced child to survive
+  as a light, saw 0` + `EXIT:1`. The gate also flagged the prior slice's
+  `e2e-selftest-persist-veto.log` as truncated with no `EXIT:` (file mtime predates this
+  slice; its correct J2 run survived only in a wrapper log); that leg was re-run under the
+  current harness and restored to `FAIL: SELFTEST: expected a spawn despite the restored
+  torch, saw none` (pre-restart control 4) + `EXIT:1`.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after by this respawned agent and the prior agent). Headless parsed counts only;
+no screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored Dread Lamp monster differential after a second restart: only the lamp registered, parsed `box_mobs > 0` over a 400-tick window while `box_bats` stays `0`, readout agrees | tested (e2e phase J4 at `11cd443`, mobs **5** / bats **0** in the default leg; `SELFTEST=persist-lamp-monsters` `FAIL`/`EXIT:1` at 12 monsters) |
+| Dread Lamp ambient-veto persistence (J4/J5), Mega-Torch veto persistence (J2/J3), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=persist-lamp-veto`, `SELFTEST=persist-veto`, `SELFTEST=persist`, `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the restored Mega Torch's friendly (bat) differential after a restart (the
+mirror half of J2/J4 at `11cd443`).
+**Gap line:** phase J2 proved the restored Mega Torch holds monsters at `0` after relaunch
+and J4 proved the restored lamp's friendly-only specificity with parsed counts, but no parsed
+assertion ties a `box_bats > 0` count to a post-restart phase with only the Mega Torch
+registered — the torch's monster-only specificity is proven pre-restart (phases A/B) and
+only readout-/census-observed post-restart.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`) and
+the same `potential_spawns` query with the `ambient` category; no new API.
+**In-game assertion:** after the relaunch with only the Mega Torch registered (above box A's
+roof, room block light `0`), the parsed bat count (`box_bats` in box A) grows `> 0` over 800
+ticks while `box_mobs` stays `0` over a 400-tick window; `SELFTEST=persist-torch-bats`
+inverts the bat assertion to `FAIL`/`EXIT:1`. Evidence-only if the pure rule stays unchanged —
+flag to the orchestrator rather than publishing a version whose only difference is its
+string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Restored Mega Torch bat differential after a restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase J2 proved
+the restored Mega Torch holds monsters at `0` after relaunch and J4 proved the restored lamp's
+friendly-only specificity with parsed counts, but no parsed assertion tied a `box_bats > 0`
+count to a post-restart phase with only the Mega Torch registered. No version bump, no publish
+and no package change — the restored torch did not veto bats, so the brief's defect-fix condition
+did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `potential_spawns`
+hook queries that restored registry through the same pure `runtime::blocks` rule as phase B,
+there with the `ambient` category — the friendly category a Mega Torch never matches.
+
+**Harness (evidence only).** `tools/e2e.sh` phase **J2** gained the parsed bat differential,
+reusing the phase B/J2 rigs (`wait_for_bats` / `box_bats` / `box_mobs`, no new arena): after the
+existing 400-tick monster veto leg (mobs `0`, room block light `0` with the torch above the
+roof), with only the restored Mega Torch registered, mobs/bats are cleared and `box_bats` must
+grow `> 0` within an 800-tick window while `box_mobs` stays `0` over the preceding 400-tick
+window and at bat arrival. The `/torchmaster` readout is re-read at the differential and agrees
+with the pre-quit and post-relaunch readouts (`1 megatorch` all three times).
+
+**Ladder** (slot leases, `CARGO_INCREMENTAL=0`, `BUILD_LOCAL` unset; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (via `build-slot.sh run --step test`) | **37 passed**, 0 failed (`torch-bats-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` | clean, 0 warnings (`torch-bats-clippy.log`, `torch-bats-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`torch-bats-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`torch-bats-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`torch-bats-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=8, torch=0, outside=4, after_break=3 monsters; lamp_control=4, lamp=0,
+      lamp_outside=1 bats, lamp_box_monsters=72; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 1 -> 0 zombies beside a lit lantern;
+      phantom 2 -> 0 near an insomniac player and lamp_phantom=4 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=3 (dread lamp) zombies in the village;
+      restart persistence 14 -> 24 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=8 monsters after relaunch;
+      restart torch bats=4 in box A with only the megatorch registered after relaunch
+      (mobs 0 at bat arrival); restart lamp veto inbox=0 far=4 bats after second relaunch;
+      restart lamp monsters=4 in box A with only the lamp registered after second relaunch;
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-torch-bats.log`): after the relaunch with only the Mega Torch
+  registered (above box A's roof, room block light `0`), the parsed monster count stayed
+  **0 over 400 ticks** (pre-restart control 8), then the parsed bat count grew to **4 within
+  20 ticks** of the 800-tick `wait_for_bats` window while `box_mobs` was still **0** at bat
+  arrival (box census: `minecraft:bat x4` only); the readout agreed
+  (`torchmaster: 1 blocking light: 1 megatorch` before the quit, after the relaunch, and at
+  the differential). All prior phases (siege, phantom, spawner, pearl, flare, E3, both vetoes,
+  drops, every readout, child-light persistence J, Mega-Torch veto persistence J2/J3, lamp veto
+  persistence J4/J5, lamp monster differential J4) stayed green in the same run, and the far
+  box grew 8 monsters with the same restored torch placed.
+- **Counterfactual** (`SELFTEST=persist-torch-bats`, `e2e-selftest-persist-torch-bats.log`):
+  inverted only the J2 bat assertion. The kept run reached J2 with the restored torch holding
+  monsters at 0 over 400 ticks (pre-restart control 18), saw **12** bats after 40 ticks of the
+  800-tick window / **0** monsters at arrival, printed
+  `FAIL: SELFTEST: expected no bat despite the restored torch, saw 12` and ended **`EXIT:1`**
+  (FAIL inside the gate tail).
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run fresh on this harness
+  (`e2e-selftest-persist-chunk.log`): `FAIL: SELFTEST: expected the replaced child to survive
+  as a light, saw 0` + `EXIT:1`. The gate also flagged the prior slice's
+  `e2e-selftest-persist-veto.log` as truncated with no `EXIT:` in its tail (ending mid-H3);
+  that leg was re-run under the current harness and restored to
+  `FAIL: SELFTEST: expected a spawn despite the restored torch, saw none` (pre-restart
+  control 2) + `EXIT:1`, its J2 assertion intact (it fails before the new bat differential).
+- **Measured flake (recorded, not widened):** the first default attempt died in the stochastic
+  H3 phantom-lamp window (`FAIL: the Dread Lamp vetoed phantoms (1 -> 0)` + `EXIT:1`, no J2
+  lines; its log was overwritten by the retry above, the pattern the lamp-monsters slice
+  recorded). The kept run reached J2 cleanly with all assertions unchanged.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after). Headless parsed counts only; no screenshot oracle exists for this leg, so
+no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored Mega Torch bat differential after a restart: only the torch registered, parsed `box_bats > 0` over an 800-tick window while `box_mobs` stays `0` over a 400-tick window, room block light `0`, readout agrees before/after quit | tested (e2e phase J2 at `11cd443`, bats **4** / mobs **0** in the default leg; `SELFTEST=persist-torch-bats` `FAIL`/`EXIT:1` at 12 bats) |
+| Mega-Torch veto persistence (J2/J3), Dread Lamp ambient-veto + monster differential persistence (J4/J5), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=persist-veto`, `SELFTEST=persist-lamp-veto`, `SELFTEST=persist-lamp-monsters`, `SELFTEST=persist`, `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the restored Mega Torch's phantom veto after a restart at `11cd443`
+(evidence-only candidate).
+**Gap line:** phase J2 proved the restored registry still drives the `potential_spawns`
+monster veto and the bat differential after relaunch, but the distinct stamped
+`player_spawn_phantoms` hook (`phantom_veto`, monster category against the same restored
+registry) is only proven pre-restart (phase H2 at `11cd443`); no parsed assertion ties a
+post-restart phantom zero to the restored torch.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`) and
+the same pure `phantom_veto` rule, no new API; reuse phase H's open-sky insomniac-player arena
+(the platform survives in the same world folder) after a relaunch with only the Mega Torch
+registered.
+**In-game assertion:** after relaunch with only the Mega Torch within 64 blocks of the
+insomniac player, the type-filtered `ctl entities 48 minecraft:phantom` count (health `> 0`)
+stays `0` over H2's two 5200-tick windows while the no-light H1 control in the same run grows
+`> 0`; `SELFTEST=persist-torch-phantom` inverts the phantom assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than
+publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Restored Mega Torch phantom veto after a further restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase J2 proved
+the restored registry still drives the `potential_spawns` monster veto and the bat
+differential after relaunch, but the distinct stamped `player_spawn_phantoms` hook is only
+proven pre-restart (phase H2 at `11cd443`). No version bump, no publish and no package change —
+the restored torch vetoed phantoms, so the brief's defect-fix condition did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `player_spawn_phantoms`
+hook answers `Some(Deny)` only when the same pure `runtime::phantom_veto` rule (monster
+category, radius 64, against the restored registry) holds for the player's block position.
+
+**Harness (evidence only).** `tools/e2e.sh` gained phase **J6** after J5, reusing phase H's
+open-sky insomniac-player arena and phase J/J2/J4's restart rigs (no new arena): the Dread Lamp
+left in box A by J4 is removed, a Mega Torch is placed at H2's exact spot (490,208,0 — 10
+blocks from the player at 480,201,0, inside the artefact's 64), the `/torchmaster` readout
+reads `1 blocking light: 1 megatorch`, the game quits and relaunches the same world folder, and
+the type-filtered `ctl entities 48 minecraft:phantom` count (health `> 0`, the existing
+`phantom_count` helper) is read over two full H2 windows (5200 ticks each) after the relaunch.
+
+**Measured during the run (recorded, not widened here).** `lights.tsv` read back before the
+further quit was empty (the periodic-flush lag already recorded for both registry files), the
+unconditional close save wrote exactly `minecraft:overworld 490 208 0 megatorch`, and the
+post-relaunch readout agreed with the pre-quit readout (`1 megatorch` both times). A normal
+restart is exact; only an unclean kill between prune flushes lags, as before.
+
+**Ladder** (slot leases via `build-slot.sh run --job tm-torch-phantom`,
+`CARGO_INCREMENTAL=0` by the runner, `BUILD_LOCAL` unset;
+`HORIZON_SDK_BASE=…/sdk/11cd443/channel` for check/fits; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (`--step test`) | **37 passed**, 0 failed (`torch-phantom-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` (`--step lint`) / `cargo fmt --check` (`--step fmt`) | clean, 0 warnings (`torch-phantom-clippy.log`, `torch-phantom-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`--step check`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`torch-phantom-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`torch-phantom-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`torch-phantom-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=4, torch=0, outside=3, after_break=10 monsters; lamp_control=2, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=70; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 1 -> 0 zombies beside a lit lantern;
+      phantom 4 -> 0 near an insomniac player and lamp_phantom=4 (dread lamp);
+      siege 3 -> 0 (mega torch) and lamp_siege=2 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=9 monsters after relaunch;
+      restart torch bats=7 in box A with only the megatorch registered after relaunch
+      (mobs 0 at bat arrival); restart lamp veto inbox=0 far=4 bats after second relaunch;
+      restart lamp monsters=2 in box A with only the lamp registered after second relaunch;
+      restart torch phantom=0 in two 5200-tick windows after a further relaunch
+      (first 0, control 4); /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-torch-phantom.log`): the H1 no-light control grew **4** phantoms in the
+  same run; after the further quit + relaunch with only the restored Mega Torch registered
+  (490,208,0, 10 blocks from the insomniac player, readout `1 blocking light: 1 megatorch`
+  agreeing with the pre-quit readout), the type-filtered parsed phantom count stayed **0 over
+  the first 5200-tick window and 0 over the second 5200-tick window**. All prior phases (siege,
+  phantom H1–H3, spawner, pearl, flare, E3, both vetoes, drops, every readout, child-light
+  persistence J, Mega-Torch veto persistence J2/J3, torch-bat differential J2, lamp veto
+  persistence J4/J5, lamp monster differential J4) stayed green in the same run, including the
+  torch-bats leg (7 bats / 0 monsters after relaunch).
+- **Counterfactual** (`SELFTEST=persist-torch-phantom`, `e2e-selftest-persist-torch-phantom.log`):
+  inverted only the J6 phantom assertion. The kept run reached J6 with the H1 control at **2**,
+  saw **0** phantoms in both post-relaunch windows, printed
+  `FAIL: SELFTEST: expected phantoms despite the restored torch, saw 0 (first window 0, control 2)`
+  and ended **`EXIT:1`** (FAIL inside the gate tail).
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run fresh on this harness
+  (`e2e-selftest-persist-chunk.log`): `FAIL: SELFTEST: expected the replaced child to survive
+  as a light, saw 0` + `EXIT:1`. The gate also flagged the prior slice's
+  `e2e-selftest-persist-veto.log` as truncated with no `EXIT:` in its tail (ending mid-H3);
+  that leg was re-run under the current harness and restored to
+  `FAIL: SELFTEST: expected a spawn despite the restored torch, saw none` (pre-restart
+  control 10) + `EXIT:1`, its J2 assertion intact.
+- **Measured flakes:** none in the kept default, J6-counterfactual, persist-chunk or
+  restored persist-veto runs — each reached its intended assertion on the first attempt under
+  this harness, with all windows at full length (no shortening).
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after, and by the registry `check` above). Headless parsed counts only; no
+screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored Mega Torch phantom veto after a further restart: only the torch registered within 64 blocks of the insomniac player, type-filtered parsed phantom count stays `0` over two 5200-tick windows post-restart while the H1 control grows `> 0`, readout agrees before/after the quit | tested (e2e phase J6 at `11cd443`, windows **0 / 0** vs control **4** in the default leg; `SELFTEST=persist-torch-phantom` `FAIL`/`EXIT:1` at control 2) |
+| Phantom spawn veto pre-restart (H1/H2/H3), Mega-Torch veto + bat differential persistence (J2/J3), Dread Lamp ambient-veto + monster differential persistence (J4/J5), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=phantom`, `SELFTEST=phantom-lamp`, `SELFTEST=persist-veto`, `SELFTEST=persist-torch-bats`, `SELFTEST=persist-lamp-veto`, `SELFTEST=persist-lamp-monsters`, `SELFTEST=persist`, `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close (measured above: pre-quit `lights.tsv` empty, close save exact) | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the restored Dread Lamp's phantom differential after a further restart at
+`11cd443` (evidence-only candidate).
+**Gap line:** phase J6 proved the restored Mega Torch vetoes phantoms post-restart and H3
+proved pre-restart that a Dread Lamp never vetoes a phantom (`phantom_veto` matches the
+`monster` category only), but no parsed assertion ties a `> 0` post-restart phantom count to a
+phase with only the restored Dread Lamp registered within 64 blocks of the insomniac player.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`), the
+same pure `phantom_veto` rule and phase H/J6 rigs; no new API.
+**In-game assertion:** after a relaunch with only the Dread Lamp at H2's spot (490,208,0), the
+type-filtered `ctl entities 48 minecraft:phantom` count (health `> 0`) grows `> 0` within a
+5200-tick window while the H1 control in the same run also grows `> 0`;
+`SELFTEST=persist-lamp-phantom` inverts the phantom assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than
+publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Restored Dread Lamp phantom differential after a further restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase J6 proved
+the restored Mega Torch vetoes phantoms post-restart and H3 proved pre-restart that a Dread
+Lamp never vetoes a phantom, but no parsed `> 0` post-restart phantom count was tied to a
+phase with only the restored lamp within 64 blocks of the insomniac player. No version bump,
+no publish and no package change — the restored lamp did not veto phantoms, so the brief's
+defect-fix condition did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `player_spawn_phantoms`
+hook answers `Some(Deny)` only when the same pure `runtime::phantom_veto` rule (monster
+category, radius 64, against the restored registry) holds for the player's block position. A
+Dread Lamp's friendly-category list never matches `monster`, so the restored lamp leaves the
+vanilla phantom draw untouched.
+
+**Harness (evidence only).** `tools/e2e.sh` gained phase **J7** after J6, reusing phase H's
+open-sky insomniac-player arena and phase J/J2/J4/J6's restart rigs (no new arena): the Mega
+Torch J6 left at H2's spot (490,208,0) is removed, a Dread Lamp is placed there as the only
+registered light, the `/torchmaster` readout reads `1 blocking light: 1 dreadlamp`, the game
+quits and relaunches the same world folder, and the type-filtered
+`ctl entities 48 minecraft:phantom` count (health `> 0`, the existing `phantom_count` /
+`wait_for_phantoms` helpers) must grow `> 0` within a 5200-tick window after the relaunch
+while the H1 no-light control in the same run also grows `> 0`. The J4/J5 post-restart
+monster/bat shape is intact in the same run (lamp monsters `12`, bats `0` inbox / `8` far).
+
+**Measured during the run (recorded, not widened here).** `lights.tsv` read back before the
+further quit still named the J6 Mega Torch (`minecraft:overworld 490 208 0 megatorch`, the
+periodic-flush lag already recorded for both registry files) while the in-memory readout
+already read `1 dreadlamp`; the unconditional close save wrote exactly
+`minecraft:overworld 490 208 0 dreadlamp`, and the post-relaunch readout agreed with the
+pre-quit readout (`1 dreadlamp` both times). A normal restart is exact; only an unclean kill
+between prune flushes lags, as before.
+
+**Ladder** (slot leases via `build-slot.sh run --job tm-lamp-phantom`,
+`CARGO_INCREMENTAL=0` by the runner, `BUILD_LOCAL` unset;
+`HORIZON_SDK_BASE=…/sdk/11cd443/channel` for check/fits; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (`--step test`) | **37 passed**, 0 failed (`lamp-phantom-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` (`--step lint`) / `cargo fmt --check` (`--step fmt`) | clean, 0 warnings (`lamp-phantom-clippy.log`, `lamp-phantom-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`--step check`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`lamp-phantom-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`lamp-phantom-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-6f98e2a8c48e built`, `EXIT:0` (`lamp-phantom-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=7, torch=0, outside=2, after_break=4 monsters; lamp_control=8, lamp=0,
+      lamp_outside=9 bats, lamp_box_monsters=45; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 3 -> 0 zombies beside a lit lantern;
+      phantom 2 -> 0 near an insomniac player and lamp_phantom=3 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=3 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=13 monsters after relaunch;
+      restart torch bats=7 in box A with only the megatorch registered after relaunch
+      (mobs 0 at bat arrival); restart lamp veto inbox=0 far=8 bats after second relaunch;
+      restart lamp monsters=12 in box A with only the lamp registered after second relaunch;
+      restart torch phantom=0 in two 5200-tick windows after a further relaunch
+      (first 0, control 2); restart lamp phantom=1 within a 5200-tick window after a
+      further relaunch (control 2); /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-lamp-phantom.log`): the H1 no-light control grew **2** phantoms in the
+  same run; after the further quit + relaunch with only the restored Dread Lamp registered
+  (490,208,0, 10 blocks from the insomniac player at 480,201,0, readout
+  `1 blocking light: 1 dreadlamp` agreeing with the pre-quit readout and with the close-saved
+  `lights.tsv` line `490 208 0 dreadlamp`), the type-filtered parsed phantom count grew to
+  **1 after 1500 ticks of the 5200-tick window**. All prior phases (siege, phantom H1–H3,
+  spawner, pearl, flare, E3, both vetoes, drops, every readout, child-light persistence J,
+  Mega-Torch veto persistence J2/J3, torch-bat differential J2, lamp veto persistence
+  J4/J5, lamp monster differential J4, torch-phantom persistence J6) stayed green in the
+  same run, including the J6 leg (0 phantoms in both windows with the restored torch).
+- **Counterfactual** (`SELFTEST=persist-lamp-phantom`, `e2e-selftest-persist-lamp-phantom.log`):
+  inverted only the J7 phantom assertion. The kept run reached J7 with the H1 control at
+  **3**, saw **3** phantoms after 1900 ticks of the 5200-tick window with only the restored
+  lamp, printed
+  `FAIL: SELFTEST: expected the restored Dread Lamp to veto phantoms (0 phantoms), saw 3 vs control 3`
+  and ended **`EXIT:1`** (FAIL inside the gate tail).
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run fresh on this harness
+  (`e2e-selftest-persist-chunk.log`): `FAIL: SELFTEST: expected the replaced child to survive
+  as a light, saw 0` + `EXIT:1`. The prior slice's `e2e-selftest-persist-veto.log` was likewise
+  re-run fresh and restored to
+  `FAIL: SELFTEST: expected a spawn despite the restored torch, saw none` (pre-restart
+  control 3) + `EXIT:1`, its J2 assertion intact.
+- **Measured flakes:** none in the kept default, J7-counterfactual, persist-chunk or restored
+  persist-veto logs — each reached its intended assertion with the 5200-tick windows at full
+  length (no shortening; the `wait_for_phantoms` poll stops at the first `> 0`, as in H1/H3).
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after, and by the registry `check` above). Headless parsed counts only; no
+screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored Dread Lamp phantom differential after a further restart: only the lamp registered within 64 blocks of the insomniac player, type-filtered parsed phantom count grows `> 0` within a 5200-tick window post-restart while the H1 control grows `> 0`, readout agrees before/after the quit | tested (e2e phase J7 at `11cd443`, lamp **1** after 1500 ticks vs control **2** in the default leg; `SELFTEST=persist-lamp-phantom` `FAIL`/`EXIT:1` at 3 vs control 3) |
+| Phantom vetoes pre-restart (H1/H2/H3) and restored-torch phantom veto post-restart (J6), Mega-Torch veto + bat differential persistence (J2/J3), Dread Lamp ambient-veto + monster differential persistence (J4/J5), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=phantom`, `SELFTEST=phantom-lamp`, `SELFTEST=persist-torch-phantom`, `SELFTEST=persist-veto`, `SELFTEST=persist-torch-bats`, `SELFTEST=persist-lamp-veto`, `SELFTEST=persist-lamp-monsters`, `SELFTEST=persist`, `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close (measured above: pre-quit `lights.tsv` still named the removed torch, close save exact) | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the restored Mega Torch's village-siege veto after a further restart at
+`11cd443` (evidence-only candidate).
+**Gap line:** phases J2/J6 proved the restored registry still drives the `potential_spawns`
+monster veto and the stamped `player_spawn_phantoms` veto after relaunch, but the distinct
+stamped `village_siege` hook (`siege_veto`, Mega Torch only, radius 64) is only proven
+pre-restart (phase I2 at `11cd443`); no parsed assertion ties a post-restart siege zero to
+the restored torch.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`) and
+the same pure `siege_veto` rule; reuse phase I's open-sky village arena (the platform and
+bells survive in the same world folder) after a relaunch with only the Mega Torch
+registered at I2's spot (640,201,4).
+**In-game assertion:** place the Mega Torch at 640,201,4 as the only registered light, quit
+and relaunch the same world, then trigger a siege with phase I's night reset and assert the
+type-filtered `ctl entities 16 minecraft:zombie` count stays `0` over the I2 window
+(1800 ticks) while the no-light I1 control in the same run grows `> 0`;
+`SELFTEST=persist-torch-siege` inverts the siege assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than
+publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Restored Mega Torch village-siege veto after a further restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phases J2/J6
+proved the restored registry still drives the `potential_spawns` monster veto and the stamped
+`player_spawn_phantoms` veto after relaunch, but the distinct stamped `village_siege` hook
+(`siege_veto`, Mega Torch only, radius 64) was only proven pre-restart (phase I2). No version
+bump, no publish and no package change — the restored torch vetoed the siege, so the brief's
+defect-fix condition did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `village_siege` hook
+answers `Flow::Cancel` only when the same pure `runtime::siege_veto` rule (any Mega Torch in
+the same dimension within `SIEGE_RADIUS = RADIUS = 64` brackets the attempted spawn, never a
+Dread Lamp) holds against the restored registry.
+
+**Harness (evidence only).** `tools/e2e.sh` gained phase **J8** after J7, reusing phase I's
+open-sky village arena (`zombie_count` over a 16-block type-filtered read, `siege_night`
+night reset via noon-and-back) and phase J/J2/J4/J6/J7's restart rigs (no new arena): the
+Dread Lamp J7 left at H2's spot (490,208,0) is removed, a Mega Torch is placed at I2's exact
+spot (640,201,4) as the only registered light, the `/torchmaster` readout reads
+`1 blocking light: 1 megatorch`, the game quits and relaunches the same world folder, and
+after the I claim period (900 ticks, as phase I) the type-filtered
+`ctl entities 16 minecraft:zombie` count is read over the I2 1800-tick window after the
+night reset while the I1 no-light control in the same run grew `> 0`.
+
+**Measured during the run (recorded, not widened here).** `lights.tsv` read back before the
+further quit was empty (the periodic-flush lag already recorded for both registry files) while
+the readout already read `1 megatorch`; the unconditional close save wrote exactly
+`minecraft:overworld 640 201 4 megatorch`, and the post-relaunch readout agreed with the
+pre-quit readout (`1 megatorch` both times). A normal restart is exact; only an unclean kill
+between prune flushes lags, as before.
+
+**Ladder** (slot leases via `build-slot.sh run --job tm-torch-siege`,
+`CARGO_INCREMENTAL=0` by the runner, `BUILD_LOCAL` unset;
+`HORIZON_SDK_BASE=…/sdk/11cd443/channel` for check/fits; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (`--step test`) | **37 passed**, 0 failed (`torch-siege-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` (`--step lint`) / `cargo fmt --check` (`--step fmt`) | clean, 0 warnings (`torch-siege-clippy.log`, `torch-siege-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`--step check`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`torch-siege-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`torch-siege-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-8424f769a9d7 built`, `EXIT:0` (`torch-siege-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=6, torch=0, outside=2, after_break=10 monsters; lamp_control=4, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=69; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 3 -> 0 zombies beside a lit lantern;
+      phantom 1 -> 0 near an insomniac player and lamp_phantom=1 (dread lamp);
+      siege 2 -> 0 (mega torch) and lamp_siege=1 (dread lamp) zombies in the village;
+      restart persistence 14 -> 22 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=18 monsters after relaunch;
+      restart torch bats=4 in box A with only the megatorch registered after relaunch
+      (mobs 0 at bat arrival); restart lamp veto inbox=0 far=4 bats after second relaunch;
+      restart lamp monsters=5 in box A with only the lamp registered after second relaunch;
+      restart torch phantom=0 in two 5200-tick windows after a further relaunch
+      (first 0, control 1); restart lamp phantom=1 within a 5200-tick window after a
+      further relaunch (control 1); restart torch siege=0 in the 1800-tick window after a
+      further relaunch (control 2); /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-torch-siege.log`): the I1 no-light control grew **2** zombies in the
+  same run; after the further quit + relaunch with only the restored Mega Torch registered
+  (640,201,4, readout `1 blocking light: 1 megatorch` agreeing with the pre-quit readout and
+  with the close-saved `lights.tsv` line `640 201 4 megatorch`), the type-filtered parsed
+  zombie count stayed **0 over the full 1800-tick I2 window** after `siege_night`. All prior
+  phases (siege I1–I3, phantom H1–H3, spawner, pearl, flare, E3, both vetoes, drops, every
+  readout, child-light persistence J, Mega-Torch veto persistence J2/J3, torch-bat
+  differential J2, lamp veto persistence J4/J5, lamp monster differential J4, torch-phantom
+  persistence J6, lamp-phantom differential J7) stayed green in the same run.
+- **Counterfactual** (`SELFTEST=persist-torch-siege`, `e2e-selftest-persist-torch-siege.log`):
+  inverted only the J8 siege assertion. The kept run reached J8 with the I1 control at **1**,
+  saw **0** zombies in the 1800-tick post-relaunch window, printed
+  `FAIL: SELFTEST: expected the raid to continue despite the restored torch, saw 0 vs control 1`
+  and ended **`EXIT:1`** (FAIL inside the gate tail).
+- **Measured flake (recorded, not widened):** the first attempt at the counterfactual leg
+  died in the stochastic I3 lamp-siege windows (`FAIL: the Dread Lamp vetoed a siege (1 -> 0)`
+  after three 900-tick windows, no J8 lines; its log was overwritten by the retry above, the
+  pattern earlier slices recorded). The kept run reached J8 cleanly, at full window lengths,
+  with every assertion unchanged and no window shortened. The default leg needed no retry.
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg, and
+  `SELFTEST=persist-chunk` was re-run fresh on this harness
+  (`e2e-selftest-persist-chunk.log`): `FAIL: SELFTEST: expected the replaced child to survive
+  as a light, saw 0` + `EXIT:1`. The lamp/torch phantom legs were likewise re-run fresh:
+  `SELFTEST=persist-torch-phantom` (`e2e-selftest-persist-torch-phantom.log`) saw
+  `FAIL: SELFTEST: expected phantoms despite the restored torch, saw 0 (first window 0, control 3)`
+  + `EXIT:1`, and `SELFTEST=persist-lamp-phantom` (`e2e-selftest-persist-lamp-phantom.log`) saw
+  `FAIL: SELFTEST: expected the restored Dread Lamp to veto phantoms (0 phantoms), saw 1 vs control 1`
+  + `EXIT:1`. The gate also flagged the prior slice's `e2e-selftest-persist-veto.log` as
+  truncated with no `EXIT:` in its tail (ending mid-H3); that leg was re-run under the current
+  harness and restored to
+  `FAIL: SELFTEST: expected a spawn despite the restored torch, saw none` (pre-restart
+  control 9) + `EXIT:1`, its J2 assertion intact.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after, and by the registry `check` above). Headless parsed counts only; no
+screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored Mega Torch village-siege veto after a further restart: only the torch registered at I2's spot within 64 blocks of the attempted spawn, night-reset trigger, type-filtered parsed zombie count stays `0` over the 1800-tick I2 window post-restart while the I1 control grows `> 0`, readout agrees before/after the quit | tested (e2e phase J8 at `11cd443`, siege **0** vs control **2** in the default leg; `SELFTEST=persist-torch-siege` `FAIL`/`EXIT:1` at control 1) |
+| Village-siege vetoes pre-restart (I1/I2/I3), restored torch/lamp phantom vetoes and differentials post-restart (J6/J7), Mega-Torch veto + bat differential persistence (J2/J3), Dread Lamp ambient-veto + monster differential persistence (J4/J5), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=siege`, `SELFTEST=siege-lamp`, `SELFTEST=persist-torch-phantom`, `SELFTEST=persist-lamp-phantom`, `SELFTEST=persist-veto`, `SELFTEST=persist-torch-bats`, `SELFTEST=persist-lamp-veto`, `SELFTEST=persist-lamp-monsters`, `SELFTEST=persist`, `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close (measured above: pre-quit `lights.tsv` empty, close save exact) | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the restored Dread Lamp's village-siege differential after a further restart at
+`11cd443` (evidence-only candidate).
+**Gap line:** phase J8 proved the restored Mega Torch vetoes a siege post-restart and I3
+proved pre-restart that a Dread Lamp never vetoes one (`siege_veto` matches a Mega Torch
+only; the artefact's `DreadLampEntityBlockingLight.shouldBlockVillageZombieRaid` returns
+false unconditionally), but no parsed assertion ties a `> 0` post-restart siege count to a
+phase with only the restored Dread Lamp registered at I2's spot (640,201,4).
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`lights.tsv`), the
+same pure `siege_veto` rule and phase I/J8 rigs; no new API.
+**In-game assertion:** after a relaunch with only the Dread Lamp at 640,201,4, trigger a
+siege with phase I's night reset and assert the type-filtered
+`ctl entities 16 minecraft:zombie` count grows `> 0` within the I1/I3 window discipline
+(three 900-tick windows) while the I1 control in the same run also grows `> 0`;
+`SELFTEST=persist-lamp-siege` inverts the siege assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than
+publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Restored Dread Lamp village-siege differential after one more restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), manifest already at
+this pin, version **0.2.9 unchanged**. Evidence-only (the 2026-11-21 ruling): phase J8 proved
+the restored Mega Torch vetoes a siege post-restart and I3 proved pre-restart that a Dread Lamp
+never vetoes one, but no parsed assertion tied a `> 0` post-restart siege count to a phase with
+only the restored Dread Lamp registered at I2's spot (640,201,4). No version bump, no publish
+and no package change — the restored lamp did not veto the siege, so the brief's defect-fix
+condition did not trigger.
+
+**Mechanism (unchanged shipped code).** `server_started` loads `<world>/torchmaster/lights.tsv`
+(`src/lib.rs`, `read_lights`); `world_lifecycle` saves it on close; the `village_siege` hook
+answers `Flow::Cancel` only when the same pure `runtime::siege_veto` rule (any Mega Torch in
+the same dimension within `SIEGE_RADIUS = RADIUS = 64` brackets the attempted spawn, never a
+Dread Lamp) holds against the restored registry.
+
+**Harness (evidence only).** `tools/e2e.sh` gained phase **J9** after J8, reusing phase I's
+open-sky village arena (`zombie_count` over a 16-block type-filtered read, `siege_night`
+night reset via noon-and-back) and phase J/J2/J4/J6/J7/J8's restart rigs (no new arena): the
+Mega Torch J8 left at I2's spot (640,201,4) is removed, a Dread Lamp is placed there as the
+only registered light, the `/torchmaster` readout reads `1 blocking light: 1 dreadlamp`, the
+game quits and relaunches the same world folder, block/readout/villagers are re-verified, the
+I claim period (900 ticks, as phase I) is re-run, and the type-filtered
+`ctl entities 16 minecraft:zombie` count must grow `> 0` within the I1/I3 discipline verbatim
+(three 900-tick windows, polling every 100 ticks, each opened by a `siege_night` reset) while
+the I1 no-light control in the same run grew `> 0`. `SELFTEST=persist-lamp-siege` inverts only
+that assertion; the E3/`persist-chunk`, J/`persist`, J2/J3/`persist-veto`,
+J2/`persist-torch-bats`, J4/J5/`persist-lamp-veto` + `persist-lamp-monsters`,
+J6/`persist-torch-phantom`, J7/`persist-lamp-phantom`, J8/`persist-torch-siege` and
+I/`siege` + `siege-lamp` legs are untouched.
+
+**Measured during the run (recorded, not widened here).** `lights.tsv` read back before the
+further quit still named the J8 Mega Torch (`minecraft:overworld 640 201 4 megatorch`, the
+periodic-flush lag already recorded for both registry files) while the in-memory readout
+already read `1 dreadlamp`; the unconditional close save wrote exactly
+`minecraft:overworld 640 201 4 dreadlamp`, and the post-relaunch readout agreed with the
+pre-quit readout (`1 dreadlamp` both times). A normal restart is exact; only an unclean kill
+between prune flushes lags, as before.
+
+**Ladder** (slot leases via `build-slot.sh run --job tm-lamp-siege`,
+`CARGO_INCREMENTAL=0` by the runner, `BUILD_LOCAL` unset — the compile steps forwarded to the
+remote runner, test/check/fits and the e2e legs ran in local slots;
+`HORIZON_SDK_BASE=…/sdk/11cd443/channel` for check/fits; logs in
+`ports/_shared/evidence/torchmaster/repin-11cd443/`):
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (`--step test`) | **37 passed**, 0 failed (`lamp-siege-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` (`--step lint`) / `cargo fmt --check` (`--step fmt`) | clean, 0 warnings (`lamp-siege-clippy.log`, `lamp-siege-fmt.log`, `EXIT:0`; see the clippy wrapper flake below) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`--step check`) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`lamp-siege-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` | `11cd443  made for`, exit 0 (`lamp-siege-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-8424f769a9d7 built`, `EXIT:0` (`lamp-siege-native-build.log`) |
+
+**In game on the delivered bytes** (logs in the same evidence dir):
+
+```
+PASS: control=6, torch=0, outside=4, after_break=8 monsters; lamp_control=8, lamp=0,
+      lamp_outside=4 bats, lamp_box_monsters=70; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 3 -> 0 zombies beside a lit lantern;
+      phantom 3 -> 0 near an insomniac player and lamp_phantom=3 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=3 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the
+      relaunched lantern; restart veto inbox=0 far=6 monsters after relaunch;
+      restart torch bats=8 in box A with only the megatorch registered after relaunch
+      (mobs 0 at bat arrival); restart lamp veto inbox=0 far=4 bats after second relaunch;
+      restart lamp monsters=7 in box A with only the lamp registered after second relaunch;
+      restart torch phantom=0 in two 5200-tick windows after a further relaunch
+      (first 0, control 3); restart lamp phantom=3 within a 5200-tick window after a
+      further relaunch (control 3); restart torch siege=0 in the 1800-tick window after a
+      further relaunch (control 1); restart lamp siege=1 within the three-window
+      (900-tick) discipline after one more relaunch (control 1);
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-lamp-siege.log`): the I1 no-light control grew **1** zombie in the
+  same run; after one more quit + relaunch with only the restored Dread Lamp registered
+  (640,201,4, readout `1 blocking light: 1 dreadlamp` agreeing with the pre-quit readout and
+  with the close-saved `lights.tsv` line `640 201 4 dreadlamp`), the type-filtered parsed
+  zombie count grew to **1 zombie in window 1, after 400 ticks of the first 900-tick
+  window**. All prior phases (siege I1–I3, phantom H1–H3, spawner, pearl, flare, E3, both
+  vetoes, drops, every readout, child-light persistence J, Mega-Torch veto persistence
+  J2/J3, torch-bat differential J2, lamp veto persistence J4/J5, lamp monster differential
+  J4, torch-phantom persistence J6, lamp-phantom differential J7, torch-siege persistence
+  J8) stayed green in the same run.
+- **Counterfactual** (`SELFTEST=persist-lamp-siege`,
+  `e2e-selftest-persist-lamp-siege.log`): inverted only the J9 siege assertion. The kept run
+  reached J9 with the I1 control at **1**, saw **1** zombie in window 1 after 300 ticks with
+  only the restored lamp, printed
+  `FAIL: SELFTEST: expected the restored Dread Lamp to veto the raid (0 zombies), saw 1 vs control 1`
+  and ended **`EXIT:1`** (FAIL inside the gate tail).
+- **Measured flakes (recorded, not widened; attempts kept, full windows, no assertion
+  weakened):** (1) the first clippy attempt's remote wrapper failed after the compile itself
+  finished clean (`Finished`, slot released exit 0, then a transient
+  `remote-slot.sh:228` syntax error in the synced copy, wrapper `EXIT:2`); the immediate
+  retry at the same command was clean (`EXIT:0`, 0 warnings). (2) The restored
+  `persist-veto` leg (below) flaked once in the stochastic H3 phantom windows
+  (`FAIL: the Dread Lamp vetoed phantoms (2 -> 0)`, its log overwritten by the retry). The
+  default leg and the J9 counterfactual each needed no retry.
+- **Renamed legs intact:** E3's chunk-reload assertion stayed green in the default leg; the
+  `persist-chunk`, `persist-torch-phantom` and `persist-lamp-phantom` logs remain
+  `FAIL` + `EXIT:1` under the gate (not re-run fresh this slice). The gate flagged the prior
+  `e2e-selftest-persist-veto.log` as truncated with no `EXIT:` in its tail (the stale
+  2026-12-10 copy again); that leg was re-run under the current harness and restored to
+  `FAIL: SELFTEST: expected a spawn despite the restored torch, saw none` (pre-restart
+  control 7) + `EXIT:1`, its J2 assertion intact.
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified
+before and after, and by the registry `check` above). Headless parsed counts only; no
+screenshot oracle exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored Dread Lamp village-siege differential after one more restart: only the lamp registered at I2's spot, night-reset trigger, type-filtered parsed zombie count grows `> 0` within the I1/I3 three-window (900-tick) discipline post-restart while the I1 control grows `> 0`, readout agrees before/after the quit | tested (e2e phase J9 at `11cd443`, lamp siege **1** (window 1, 400 ticks) vs control **1** in the default leg; `SELFTEST=persist-lamp-siege` `FAIL`/`EXIT:1` at 1 vs control 1) |
+| Village-siege vetoes pre-restart (I1/I2/I3) and restored-torch siege veto post-restart (J8), restored torch/lamp phantom vetoes and differentials post-restart (J6/J7), Mega-Torch veto + bat differential persistence (J2/J3), Dread Lamp ambient-veto + monster differential persistence (J4/J5), child-light persistence (J), chunk-load reconciliation (E3) | tested (default leg green at `11cd443`; `SELFTEST=siege`, `SELFTEST=siege-lamp`, `SELFTEST=persist-torch-siege`, `SELFTEST=persist-torch-phantom`, `SELFTEST=persist-lamp-phantom`, `SELFTEST=persist-veto`, `SELFTEST=persist-torch-bats`, `SELFTEST=persist-lamp-veto`, `SELFTEST=persist-lamp-monsters`, `SELFTEST=persist`, `SELFTEST=persist-chunk` `FAIL`/`EXIT:1`) |
+| Periodic registry flush lags recent changes until a dirty flush or world close (measured above: pre-quit `lights.tsv` still named the removed torch, close save exact) | unchanged recorded limitation; normal restart exact via the close save — not widened here |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the feral lantern's spawner-quietening after a world restart at `11cd443`
+(evidence-only candidate).
+**Gap line:** phase G proved pre-restart that a lit Feral Flare Lantern's invisible light
+quietens a zombie spawner beside it (type-filtered zombie count drops), and phase J proved
+the lantern's child lights and registry survive a restart, but no parsed assertion ties the
+spawner differential to a post-restart phase with the restored lantern and spawner in place.
+**Tier fit:** `logic` — same stamped registry load path (`server_started`/`flares.tsv`,
+chunk-load reconciliation) and the G/J rigs; no new API.
+**In-game assertion:** place the zombie spawner and lantern as in G2, quit and relaunch the
+same world, re-verify both blocks and the child-light count, then assert the type-filtered
+`ctl entities 16 minecraft:zombie` count beside the restored lit lantern stays strictly
+below the dark-spawner count from the same run over the G 400-tick window;
+`SELFTEST=persist-spawner` inverts the spawner assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than
+publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — evidence only; ladder run, package bytes unchanged)
+
+## Restored lit lantern spawner-quietening after one more restart at `11cd443` (2026-12-11) — evidence only, no version
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), version **0.2.9 unchanged**.
+Evidence-only (the 2026-11-21 ruling): no version bump, no publish and no package change — phase G
+proved pre-restart that a lit Feral Flare Lantern quietens a zombie spawner beside it and phase J
+proved its child lights/registry survive a restart, but no parsed assertion tied the spawner
+differential to a post-restart phase. `tools/e2e.sh` gained phase **J10** after J9, reusing the G
+spawner rig and the J restart rig verbatim (no new arena): the Dread Lamp J9 left at I2's spot is
+removed so no blocking light is registered, the G dark/lit differential is verified pre-restart in
+box A over the G 400-tick windows, the same world is quit and relaunched, the spawner/lantern
+blocks, the child-light count and the `/torchmaster` readout are re-verified, and the G 400-tick
+lit window is re-run beside the restored lit lantern. The restored-lit count must stay strictly
+below both the pre-restart dark count from the same run and a post-restart dark recount (lantern
+removed, fresh spawner at the same cell — the G1 fresh-spawner condition).
+
+**Ladder** (slot leases via `build-slot.sh run --job tm-persist-spawner`, `CARGO_INCREMENTAL=0`,
+`BUILD_LOCAL` unset; logs in `ports/_shared/evidence/torchmaster/repin-11cd443/`). Measured route
+from the log heads, stated honestly: test, clippy, fmt, check and fits all show
+`build-slot: forwarding … to the remote runner`; the two e2e legs show a local slot
+(`build-slot: slot N/5 job=e2e-torchmaster step=e2e`, no forwarding line);
+`HORIZON_SDK_BASE=…/sdk/11cd443/channel` for check/fits.
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (`--step test`, forwarded remote) | **37 passed**, 0 failed (`persist-spawner-test.log`, `EXIT:0`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` / `cargo fmt --check` (forwarded remote) | clean, 0 warnings (`persist-spawner-clippy.log`, `persist-spawner-fmt.log`, `EXIT:0`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (forwarded remote) | `torchmaster 0.2.9 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 50103 bytes (`persist-spawner-check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` (forwarded remote) | `11cd443  made for`, exit 0 (`persist-spawner-fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` | `native-11cd443-8424f769a9d7 built`, `EXIT:0` (`persist-spawner-native-build.log`) |
+
+**In game on the delivered bytes** (`tools/e2e.sh`, phase J10; logs in the same evidence dir):
+
+```
+PASS: control=4, torch=0, outside=4, after_break=4 monsters; lamp_control=8, lamp=0,
+      lamp_outside=8 bats, lamp_box_monsters=69; drops torch=1 lamp=1 control=1;
+      flare=7 lights, after break 0, stone control 0;
+      pearl 3 -> 0 lights for damage 0 -> 3, vanilla cell 2 -> 2 for damage 3;
+      spawner 3 -> 0 zombies beside a lit lantern;
+      phantom 2 -> 0 near an insomniac player and lamp_phantom=2 (dread lamp);
+      siege 1 -> 0 (mega torch) and lamp_siege=3 (dread lamp) zombies in the village;
+      restart persistence 14 -> 20 lights after relaunch, 0 after breaking the relaunched lantern;
+      restart veto inbox=0 far=8 monsters after relaunch;
+      restart torch bats=4 in box A with only the megatorch registered after relaunch (mobs 0 at bat arrival);
+      restart lamp veto inbox=0 far=8 bats after second relaunch;
+      restart lamp monsters=8 in box A with only the lamp registered after second relaunch;
+      restart torch phantom=0 in two 5200-tick windows after a further relaunch (first 0, control 2);
+      restart lamp phantom=3 within a 5200-tick window after a further relaunch (control 2);
+      restart torch siege=0 in the 1800-tick window after a further relaunch (control 1);
+      restart lamp siege=1 within the three-window (900-tick) discipline after one more relaunch (control 1);
+      restart spawner lit=0 vs dark pre=5 post=1 zombies in the G 400-tick windows after one more relaunch (pre-restart lit 0, children 31 -> 33);
+      /torchmaster readouts matched at every phase
+EXIT:0
+```
+
+- **Default leg** (`e2e-persist-spawner.log`): pre-restart dark spawner **5** zombies, beside a lit
+  lantern **0** (G differential, 400-tick windows); before the quit, invisible lights **31** and
+  readout `torchmaster: no blocking lights`; after the relaunch both blocks re-verified
+  (`minecraft:spawner`, `torchmaster:feral_flare_lantern`), invisible lights **33** (lantern block
+  light at the spawner `d` hex = 13), readout agreeing pre/post quit. Post-restart beside the
+  restored lit lantern: **0** zombies — strictly below the pre-restart dark **5** and below the
+  post-restart dark recount **1** (lantern removed, fresh spawner, same G 400-tick window), so the
+  restored-lit zero is not vacuous. Type-filtered parsed `ctl entities 16 minecraft:zombie`
+  counts throughout; all prior phases (J8/J9 and every earlier leg) stayed green in the same run.
+- **Counterfactual** (`SELFTEST=persist-spawner`, `e2e-selftest-persist-spawner.log`): inverted only
+  the J10 post-restart assertion. Pre-restart dark **3**, pre-restart lit **0**, children
+  31 -> 32 after relaunch; post-restart lit **0** against post-restart dark **2**; printed
+  `FAIL: SELFTEST: expected the restored-lit spawner count to stay at the post-restart dark count 2 (pre-restart dark 3), saw lit 0`
+  and ended **`EXIT:1`**.
+- **Flakes:** none recorded in the kept logs — each ladder step and each e2e leg ran once to its
+  kept verdict at full G window lengths; no assertion was weakened and no window shortened. The
+  stochastic spawner discipline is unchanged (G 400-tick windows verbatim).
+
+Delivered `torchmaster.hmod` is byte-identical before and after this slice: **50,103 B**,
+SHA-256 **`d045b1d698ab5edb0f3ded0b549dd5e9519cb8759dd25f837a6cf7d55beab1b8`** (verified before and
+after, and by the registry `check` above). Headless parsed counts only; no screenshot oracle
+exists for this leg, so no visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Restored lit Feral Flare Lantern spawner-quietening after one more restart: pre-restart G differential in the same run, quit + relaunch same world, spawner/lantern blocks + child-light count + readout re-verified, type-filtered zombie count beside the restored lit lantern strictly below both the pre-restart dark count and a post-restart dark recount over the G 400-tick windows | tested (e2e phase J10 at `11cd443`, default leg lit **0** vs dark pre **5** / post **1**, children 31 -> 33; `SELFTEST=persist-spawner` `FAIL`/`EXIT:1` at lit 0 vs post dark 2) |
+| Pre-restart spawner quietening (G), child-light persistence (J), chunk-load reconciliation (E3), restored torch/lamp vetoes and differentials post-restart (J2–J9), phantom/siege vetoes (H/I), pearl cleanup (F), flare placement (E) | tested (default leg green at `11cd443`; the named `SELFTEST=` legs `FAIL`/`EXIT:1`) |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+## Next slice
+
+**Family:** the Frozen Pearl's cleanup of restored residual lights after a world restart at
+`11cd443` (evidence-only candidate).
+**Gap line:** phase F proved pre-restart that the pearl removes residual `invisible_light` cells in
+the player's cube at one charge each, and phases J/J10 proved the lantern's child lights survive
+a restart, but no parsed assertion ties the pearl differential to a post-restart phase with
+restored residual lights in place.
+**Tier fit:** `logic` — same stamped item-use hook and `LevelRef::remove_block`, the F pearl rig
+and the J restart rig; no new API.
+**In-game assertion:** let a lantern write child lights, quit and relaunch the same world,
+re-verify the restored `invisible_light` count `> 0`, use the pearl in range and assert the count
+returns to `0` with damage spent exactly per removed light, while the same pearl beside a vanilla
+cell spent by the restored lights changes no count and loses no charge;
+`SELFTEST=persist-pearl` inverts the removal assertion to `FAIL`/`EXIT:1`.
+Evidence-only if the pure rule stays unchanged — flag to the orchestrator rather than publishing a
+version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices (no Rust change — harness only; ladder run, package bytes unchanged)
+
+## 0.2.10 (2026-12-11) — the readout is operator-only and names no host path (PR #1807 blocker)
+
+Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`), version **0.2.10** (the
+persist-spawner slice above stayed evidence-only at 0.2.9, sha `d045b1d6…`; this slice changes
+behaviour, so it bumps and is publishable). MIT rank 0, class `content` / tier `logic`. The
+orchestrator appends this version to PR #1807; no entry, PR or comment was touched here.
+
+**Verified against current code first** (`evidence/torchmaster/readout-authz/grep-verdicts.log`).
+The readout handler had no permission surface at all: `register_commands` pushed both usages with
+`Command::new` (level 0) and `run_mod_command` answered every caller. The only player-facing
+message construction in the port is the `feedback` loop in `run_mod_command` (one site), fed by
+`count_line` / `light_lines` and by the stored file problem. Per-site verdicts for the problem
+strings, all of which reached players verbatim through that loop:
+
+| Site (pre-fix) | Player-facing? | Host path leaked |
+|---|---|---|
+| `read_lights` read error (`path.display()`) | yes, via readout problem line | absolute world path |
+| `read_flares` read error (`path.display()`) | yes | absolute world path |
+| `save_flares` create error (`dir.display()`) | yes | absolute world path |
+| `save_flares` write error (`path.display()`) | yes | absolute world path |
+| `save` create error (`dir.display()`) | yes | absolute world path |
+| `save` write error (`path.display()`) | yes | absolute world path |
+| both no-world-folder messages | yes | none (already path-free, unchanged) |
+| `light_lines` (the `list` readout) | yes | dimension + coordinates to any player |
+
+**Fix.** Both usages are registered at gamemaster level 2 (`Command::op` with the generic
+`torchmaster: operators only` denied message), and `run_mod_command` re-checks
+`event.source.permission()` server-side before building any readout line, so a caller reaching
+the body by another route still gets only the generic refusal. The pure rules live in
+`runtime.rs`: `READOUT_LEVEL`, `readout_permitted`, `READOUT_DENIED`, and `file_problem`, which
+formats a problem from an action and a bare file name (`lights.tsv`, `flares.tsv`, `torchmaster`)
+so no host segment can be interpolated at any of the six sites. Operator output is unchanged:
+same count line, same list lines.
+
+**TDD.** `readout-authz/unit-tdd-red.log`: 16 `E0425` errors for the missing symbols, exit 101.
+`readout-authz/unit-test.log`: **39 passed, 0 failed** (37 + the operator-gate and bare-file
+tests), exit 0.
+
+**Ladder** (slot leases via `build-slot.sh run --job tm-readout-authz`, `CARGO_INCREMENTAL=0`,
+`BUILD_LOCAL` unset; logs in `evidence/torchmaster/readout-authz/`). Measured route, stated
+honestly: test, clippy, fmt, both package builds, check and fits all show
+`build-slot: forwarding … to the remote runner` in their log heads, and the built `.hmod` was
+pulled back local byte-identical across both builds; the launcher build and the e2e legs ran
+locally (the launcher build is not a slot step, as in prior slices; the e2e legs ran in local
+slots via `launcher-game.sh run`).
+
+| Step | Command | Result |
+|---|---|---|
+| tests | `cargo test --offline` (`--step test`, forwarded remote) | **39 passed**, 0 failed (`unit-test.log`, `EXIT:0`; red in `unit-tdd-red.log`, `EXIT:101`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` (`--step lint`, forwarded) / `cargo fmt --check` (`--step fmt`, forwarded) | clean, 0 warnings (`clippy.log`, `fmt.log`, `EXIT:0`; first fmt attempt `EXIT:1` on import order, fixed and re-run green) |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 (`--step build`, forwarded) | byte-identical twice, **51,385 B**, SHA-256 `38afd9527fc500b3ed551869a01028d73fe136be81c22d7bf96c918f281aeace` (`build-1.log`, `build-2.log`) |
+| registry check | `cargo horizon-mod check torchmaster.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`, forwarded) | `torchmaster 0.2.10 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, 51385 bytes (`check.log`, `EXIT:0`) |
+| fits the pin | `cargo horizon-mod fits torchmaster.hmod --build 11cd4438…` (forwarded) | `11cd443  made for`, exit 0 (`fits.log`) |
+| launcher build | `launcher-game.sh build torchmaster` (local) | `Compiling torchmaster (1 of 1)`, `native-11cd443-c7caf838b988 built`, `EXIT:0` (`native-build.log`) |
+| the gate | `python3 ports/tools/verify-sdk-package.py torchmaster` | **1/1** (`verify-sdk-package.log`, `EXIT:0`) |
+
+**In game on the delivered bytes** (`tools/e2e.sh` phase K added after J10; logs in
+`evidence/torchmaster/repin-11cd443/`):
+
+- **Operator (owner, permission 4) unchanged:** `operator /torchmaster -> torchmaster: 1 blocking
+  light: 1 megatorch`; `operator /torchmaster list -> torchmaster: minecraft:overworld 0 201 0
+  megatorch` (plus the count line), and the same list after the guest left. No `/home/`, socket
+  or scratch path in any operator readout line.
+- **Level-0 LAN guest refused, parsed replies verbatim:** the differential first proves the
+  guest's command path alive (`/help` answered with a usage line; `/list` answered `There are 2
+  of a max of 8 players online: Player49741, Guest`), then both usages answer only
+  `torchmaster: operators only` — no count, no dimension, no coordinates, no path in either
+  guest window. (`op`/`deop` cannot make a non-operator on an integrated server; the guest joins
+  with `lan open 0`, guest commands off, so it sits at permission 0.)
+- **Problem sweep:** `lights.tsv` replaced by a directory between quit and relaunch; the
+  operator readout then answered `torchmaster: last problem: read lights.tsv: Is a directory
+  (os error 21)` followed by the count line — bare file name, no `/home/` or socket segment.
+  The other five problem sites share the one `file_problem` formatter (grep-verified, and the
+  unit test pins its output shape for read/write/create).
+- **Default leg** (`e2e-readout-authz.log`): `PASS` + `EXIT:0`, with every prior phase green in
+  the same run (both vetoes, drops, flare, pearl, spawner G, phantom H, siege I, persistence
+  J–J10, every readout) and the new K segment in the PASS line.
+- **Counterfactual** (`SELFTEST=readout-authz`, `e2e-selftest-readout-authz.log`): inverted only
+  the guest-refusal assertion; the guest window held only `torchmaster: operators only` (plus
+  its own earlier `/list` reply), printed `FAIL: SELFTEST: expected the level-0 guest to receive
+  the detailed readout, window: torchmaster: operators only …` and ended **`EXIT:1`**.
+
+**Collision sequencing (recorded).** A sibling agent had just completed the persist-spawner
+(J10) evidence slice on 0.2.9 bytes (`d045b1d6…`, logs `e2e-persist-spawner.log` PASS +
+`e2e-selftest-persist-spawner.log` FAIL in the repin evidence dir) before this slice started.
+Inventory at handover: the J10 notes heading appeared exactly once, no interleaved edits; the
+sibling logs were left untouched and are adopted as verified for 0.2.9. This slice's src changes
+(new package 0.2.10) invalidate J10-on-0.2.9 for the new bytes, so the J10 leg was re-run as
+part of the full default e2e above on 0.2.10 (dark pre 4, restored lit 0, dark post 2 in the
+G 400-tick windows) rather than by overwriting the sibling's logs; the sibling's J10
+counterfactual log was not re-run (its spawner logic is untouched by this slice, and the brief
+requires only the readout-authz counterfactual).
+
+Delivered `torchmaster.hmod` **51,385 B**, SHA-256
+**`38afd9527fc500b3ed551869a01028d73fe136be81c22d7bf96c918f281aeace`**, 44 entries, no
+`Cargo.lock`. Headless parsed replies only; no screenshot oracle exists for these legs, so no
+visual check is claimed.
+
+### Coverage
+
+| Family | State |
+|---|---|
+| Detailed readout (`/torchmaster`, `/torchmaster list`) operator-only: level-0 guest refused with the generic line and no coordinates; operator count + list unchanged | tested (e2e phase K at `11cd443`, guest windows verbatim `torchmaster: operators only`; `SELFTEST=readout-authz` `FAIL`/`EXIT:1`; plus the pure gate tests) |
+| File-problem diagnostics name the bare file, never a host path | tested (K2 triggered read problem in game: `read lights.tsv: Is a directory (os error 21)`; all six sites share `file_problem`, pinned by unit test) |
+| All prior families (vetoes, drops, flare, pearl, spawner, phantom, siege, persistence J–J10) | tested (default leg green at `11cd443` on 0.2.10) |
+| Frozen Pearl sound, line-of-sight menu/GUI, volume renderer | not ported (tier `logic`; no sound/menu/renderer surface carried) |
+
+**Changelog for the resubmission (verbatim)**
+
+> Supersedes the 0.2.9 record on PR #1807 (0.2.2 record already dropped). Changes: the
+> `/torchmaster` and `/torchmaster list` readout is now operator-only (gamemaster level 2 at
+> registration, re-checked server-side in the command handler; a level-0 caller receives only
+> the generic operators-only line, no count, coordinates or paths), and every world-file
+> problem the readout reports now names the bare file (lights.tsv, flares.tsv, torchmaster)
+> instead of the absolute host path. Operator readout wording is unchanged. Proven in game
+> with a level-0 LAN guest differential and a triggered unreadable lights.tsv.
+
+## Next slice
+
+**Family:** the Frozen Pearl's cleanup of restored residual lights after a world restart at
+`11cd443` (the J10 slice's proposed next, still open).
+**Gap line:** phase F proved pre-restart that the pearl removes residual `invisible_light` cells
+in the player's cube at one charge each, and phases J/J10 proved the lantern's child lights
+survive a restart, but no parsed assertion ties the pearl differential to a post-restart phase
+with restored residual lights in place. (Coverage row in the 0.2.4 section above.)
+**Tier fit:** `logic` — same stamped item-use hook and `LevelRef::remove_block`, the F pearl rig
+and the J restart rig; no new API.
+**In-game assertion:** let a lantern write child lights, quit and relaunch the same world,
+re-verify the restored `invisible_light` count greater than 0, use the pearl in range and
+assert the count returns to 0 with damage spent exactly per removed light, while the same pearl
+beside a vanilla cell changes no count and loses no charge; `SELFTEST=persist-pearl` inverts
+the removal assertion to `FAIL`/`EXIT:1`. Evidence-only if the pure rule stays unchanged —
+flag to the orchestrator rather than publishing a version whose only difference is its string.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review (pure gate predicate and file_problem formatter; fmt, clippy `-D warnings`, tests)
