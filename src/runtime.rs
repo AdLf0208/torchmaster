@@ -28,6 +28,7 @@
 // numbers are read from the artefact (`ModRegistry.java:82-107`,
 // `FeralFlareLanternBlockEntity.java:65-124`, `TorchmasterNeoforgeConfig.java:99-120`).
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub const MEGA_TORCH: &str = "torchmaster:megatorch";
@@ -36,6 +37,166 @@ pub const DREAD_LAMP: &str = "torchmaster:dreadlamp";
 /// Upstream's `megaTorchRadius` / `dreadLampRadius` default
 /// (`TorchmasterNeoforgeConfig.java:67-76`).
 pub const RADIUS: i32 = 64;
+
+/// The blocking lights' radii and the flare/pearl numbers, read from the mod's
+/// own config file (`config/torchmaster-common.toml`). Upstream keeps one radius
+/// per block (`megaTorchRadius`, `dreadLampRadius`; `TorchmasterNeoforgeConfig.java:67-76`),
+/// both 64 by default, and its phantom and village-siege checks use the Mega
+/// Torch's radius as well (`TorchmasterEventHandler.java:106-149`). The feral
+/// lantern's radius, cadence, light target and hard cap and the frozen pearl's
+/// durability are the same file's other keys (`:99-125`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub mega_torch_radius: i32,
+    pub dread_lamp_radius: i32,
+    pub flare_radius: i32,
+    pub flare_tick_rate: u64,
+    pub flare_min_light: i32,
+    pub flare_hard_cap: usize,
+    pub pearl_durability: u32,
+    /// `blockOnlyNaturalSpawns` (upstream default **true**): only the natural
+    /// spawn path is vetoed. `false` widens the veto to the artificial reasons
+    /// the pin exposes (`TorchmasterEventHandler.java:86-87`).
+    pub block_only_natural_spawns: bool,
+    /// `blockVillageSieges` (upstream default **true**): a Mega Torch vetoes a
+    /// village siege. `false` lets every raid through (`:134`).
+    pub block_village_sieges: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mega_torch_radius: RADIUS,
+            dread_lamp_radius: RADIUS,
+            flare_radius: FLARE_RADIUS,
+            flare_tick_rate: FLARE_TICK_RATE,
+            flare_min_light: FLARE_MIN_LIGHT,
+            flare_hard_cap: FLARE_HARD_CAP,
+            pearl_durability: PEARL_DURABILITY,
+            block_only_natural_spawns: true,
+            block_village_sieges: true,
+        }
+    }
+}
+
+impl Settings {
+    /// The radius this kind of blocking light vetoes with.
+    #[must_use]
+    pub fn radius(self, kind: LightKind) -> i32 {
+        match kind {
+            LightKind::MegaTorch => self.mega_torch_radius,
+            LightKind::DreadLamp => self.dread_lamp_radius,
+        }
+    }
+}
+
+/// The config file's text for `settings`: upstream's keys with their values.
+#[must_use]
+pub fn format_settings(settings: Settings) -> String {
+    format!(
+        "# Torchmaster: the radius in blocks of each blocking light's veto cube.\n\
+         # These are the upstream defaults (TorchmasterNeoforgeConfig.java:67-125).\n\
+         megaTorchRadius = {}\n\
+         dreadLampRadius = {}\n\
+         feralFlareRadius = {}\n\
+         feralFlareTickRate = {}\n\
+         feralFlareMinLightLevel = {}\n\
+         feralFlareLanternLightCountHardcap = {}\n\
+         frozenPearlDurability = {}\n\
+         blockOnlyNaturalSpawns = {}\n\
+         blockVillageSieges = {}\n",
+        settings.mega_torch_radius,
+        settings.dread_lamp_radius,
+        settings.flare_radius,
+        settings.flare_tick_rate,
+        settings.flare_min_light,
+        settings.flare_hard_cap,
+        settings.pearl_durability,
+        settings.block_only_natural_spawns,
+        settings.block_village_sieges
+    )
+}
+
+/// The one-line readout of the settings the mod currently holds:
+/// `/torchmaster config` prints it, so an operator can see the effective values
+/// (after a live reload) without a log. Same keys and order as the file.
+#[must_use]
+pub fn settings_line(settings: Settings) -> String {
+    format!(
+        "torchmaster: config megaTorchRadius={} dreadLampRadius={} feralFlareRadius={} \
+         feralFlareTickRate={} feralFlareMinLightLevel={} feralFlareLanternLightCountHardcap={} \
+         frozenPearlDurability={} blockOnlyNaturalSpawns={} blockVillageSieges={}",
+        settings.mega_torch_radius,
+        settings.dread_lamp_radius,
+        settings.flare_radius,
+        settings.flare_tick_rate,
+        settings.flare_min_light,
+        settings.flare_hard_cap,
+        settings.pearl_durability,
+        settings.block_only_natural_spawns,
+        settings.block_village_sieges
+    )
+}
+
+/// Parse the config text. Sections, comments and unknown keys are ignored; a
+/// value that is not a non-negative integer keeps the default, and one outside
+/// upstream's declared range is clamped to it (NeoForge's `defineInRange`), so a
+/// hand-edited file can neither overflow the flare's cube nor silently disable a
+/// key.
+#[must_use]
+pub fn parse_settings(text: &str) -> Settings {
+    let mut settings = Settings::default();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim().trim_matches('"') {
+            "megaTorchRadius" => set(&mut settings.mega_torch_radius, value, 0..=i32::MAX),
+            "dreadLampRadius" => set(&mut settings.dread_lamp_radius, value, 0..=i32::MAX),
+            "feralFlareRadius" => set(&mut settings.flare_radius, value, 1..=127),
+            "feralFlareTickRate" => {
+                set(&mut settings.flare_tick_rate, value, 1..=(i32::MAX as u64));
+            }
+            "feralFlareMinLightLevel" => set(&mut settings.flare_min_light, value, 0..=15),
+            "feralFlareLanternLightCountHardcap" => {
+                set(&mut settings.flare_hard_cap, value, 0..=32767);
+            }
+            "frozenPearlDurability" => set(&mut settings.pearl_durability, value, 0..=32767),
+            "blockOnlyNaturalSpawns" => set_bool(&mut settings.block_only_natural_spawns, value),
+            "blockVillageSieges" => set_bool(&mut settings.block_village_sieges, value),
+            _ => {}
+        }
+    }
+    settings
+}
+
+/// Keep the default when `value` is not a non-negative integer of `T`; store it
+/// clamped to `range`, the bounds upstream declares for that key.
+fn set<T>(target: &mut T, value: &str, range: std::ops::RangeInclusive<T>)
+where
+    T: std::str::FromStr + Ord + Default + Copy,
+{
+    let Ok(parsed) = value.parse::<T>() else {
+        return;
+    };
+    if parsed < T::default() {
+        return;
+    }
+    *target = parsed.clamp(*range.start(), *range.end());
+}
+
+/// Keep the default when `value` is not `true` or `false`: NeoForge's boolean
+/// config reads exactly those two words, so anything else is a hand-edited
+/// file's mistake and must not silently flip a toggle.
+fn set_bool(target: &mut bool, value: &str) {
+    match value {
+        "true" => *target = true,
+        "false" => *target = false,
+        _ => {}
+    }
+}
 
 /// The lantern block id (`ModRegistry.java:82`).
 pub const FERAL_FLARE_LANTERN: &str = "torchmaster:feral_flare_lantern";
@@ -134,66 +295,304 @@ pub fn in_range(light: [i32; 3], pos: [i32; 3], radius: i32) -> bool {
     within(x, light[0]) && within(y, light[1]) && within(z, light[2])
 }
 
-/// Whether a candidate spawn at `pos` is vetoed by any light in `lights`.
+/// Whether a candidate spawn at `pos` is vetoed by any light in `lights`,
+/// each light tested at its own configured radius.
 #[must_use]
 pub fn blocks(
     dimension: &str,
     category: &str,
     pos: [i32; 3],
     lights: &[Light],
-    radius: i32,
+    settings: Settings,
 ) -> bool {
     lights.iter().any(|light| {
         light.dimension == dimension
             && light.kind.blocks_category(category)
-            && in_range(light.pos, pos, radius)
+            && in_range(light.pos, pos, settings.radius(light.kind))
     })
 }
 
-/// The radius upstream's `onPlayerSpawnPhantoms` uses for its phantom check.
+// ---- the entity-list overrides (0.2.15) --------------------------------------------
+
+/// The Mega Torch's entity-list override key (`TorchmasterNeoforgeConfig.java:77-89`).
+pub const MEGA_OVERRIDES_KEY: &str = "megaTorchEntityBlockListOverrides";
+/// The Dread Lamp's entity-list override key (`:91-97`).
+pub const DREAD_OVERRIDES_KEY: &str = "dreadLampEntityBlockListOverrides";
+
+/// One parsed `+id`/`-id` entry of an entity-list override.
 ///
-/// It calls `shouldBlockEntityType(EntityType.PHANTOM, level, player.position(),
-/// MobSpawnType.NATURAL)` — the same mega-torch rule as the natural-spawn veto —
-/// so the range is `megaTorchRadius` (default 64), not a separate setting.
-/// Source: `common/.../events/TorchmasterEventHandler.java:106-129`.
-pub const PHANTOM_RADIUS: i32 = RADIUS;
+/// Upstream keeps each light's block list as a set of entity types and applies
+/// these entries on top of it (`EntityFilterList.applyListOverrides`,
+/// `EntityFilterList.java:38-70`): `+` adds the entity (its spawns are denied)
+/// and `-` removes it (its spawns are allowed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntityOverride {
+    /// `true` for `+` (deny), `false` for `-` (allow).
+    pub deny: bool,
+    /// The entity type id, namespace included (`minecraft:creeper`).
+    pub entity: String,
+}
+
+/// The two entity-list overrides, in config order.
+///
+/// Order is the behaviour: upstream applies the entries one after another to
+/// the base list, so `["-minecraft:creeper", "+minecraft:creeper"]` ends denied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntityOverrides {
+    pub mega: Vec<EntityOverride>,
+    pub dread: Vec<EntityOverride>,
+}
+
+impl EntityOverrides {
+    /// The list a light of `kind` reads.
+    #[must_use]
+    pub fn of(&self, kind: LightKind) -> &[EntityOverride] {
+        match kind {
+            LightKind::MegaTorch => self.mega.as_slice(),
+            LightKind::DreadLamp => self.dread.as_slice(),
+        }
+    }
+
+    /// Whether `kind` blocks a spawn of `entity` in `category`: the light's
+    /// category list, then every override entry in order, a `+` forcing deny
+    /// and a `-` forcing allow.
+    #[must_use]
+    pub fn blocks(&self, kind: LightKind, entity: &str, category: &str) -> bool {
+        let mut blocked = kind.blocks_category(category);
+        for entry in self.of(kind) {
+            if entry.entity == entity {
+                blocked = entry.deny;
+            }
+        }
+        blocked
+    }
+
+    /// Whether both lists are empty, the default config.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mega.is_empty() && self.dread.is_empty()
+    }
+}
+
+/// Parse one override entry. Upstream's validator is
+/// `[+-][a-z0-9_-]+:[a-z0-9_-]+` (`EntityFilterList.FILTER_PATTERN`), so an
+/// entry without a prefix, a namespace or a colon is no override at all.
+#[must_use]
+pub fn parse_override(text: &str) -> Option<EntityOverride> {
+    let mut chars = text.chars();
+    let deny = match chars.next()? {
+        '+' => true,
+        '-' => false,
+        _ => return None,
+    };
+    let entity = chars.as_str();
+    let (namespace, path) = entity.split_once(':')?;
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+    };
+    if !(valid(namespace) && valid(path)) {
+        return None;
+    }
+    Some(EntityOverride {
+        deny,
+        entity: entity.to_owned(),
+    })
+}
+
+/// Parse the two entity-list override keys from the config text.
+///
+/// Each is a TOML-style list of quoted `+id`/`-id` strings, on one line or
+/// wrapped over several. Entries that do not match upstream's filter pattern
+/// are skipped, as `applyListOverrides` skips them (`EntityFilterList.java:43-70`).
+#[must_use]
+pub fn parse_overrides(text: &str) -> EntityOverrides {
+    let mut overrides = EntityOverrides::default();
+    let mut lines = text.lines();
+    while let Some(raw) = lines.next() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        let list = if key == MEGA_OVERRIDES_KEY {
+            &mut overrides.mega
+        } else if key == DREAD_OVERRIDES_KEY {
+            &mut overrides.dread
+        } else {
+            continue;
+        };
+        let mut value = value.trim().to_owned();
+        while !value.contains(']') {
+            let Some(next) = lines.next() else { break };
+            value.push(' ');
+            value.push_str(next.split('#').next().unwrap_or("").trim());
+        }
+        // TOML string literals: the text between an odd and an even quote.
+        for (index, part) in value.split('"').enumerate() {
+            if index % 2 == 1
+                && let Some(entry) = parse_override(part)
+            {
+                list.push(entry);
+            }
+        }
+    }
+    overrides
+}
+
+/// The config text of both override keys: upstream's empty default.
+#[must_use]
+pub fn format_overrides(overrides: &EntityOverrides) -> String {
+    format!(
+        "# Entity-list overrides: a \"+id\" entry denies that entity's spawns and a \"-id\" allows them.\n\
+         {} = {}\n{} = {}\n",
+        MEGA_OVERRIDES_KEY,
+        list_text(&overrides.mega),
+        DREAD_OVERRIDES_KEY,
+        list_text(&overrides.dread)
+    )
+}
+
+/// One override list as the config and the readout write it.
+fn list_text(list: &[EntityOverride]) -> String {
+    let entries: Vec<String> = list
+        .iter()
+        .map(|entry| {
+            let sign = if entry.deny { '+' } else { '-' };
+            format!("\"{sign}{}\"", entry.entity)
+        })
+        .collect();
+    format!("[{}]", entries.join(", "))
+}
+
+/// The `/torchmaster config` line for the overrides, after the settings line.
+#[must_use]
+pub fn overrides_line(overrides: &EntityOverrides) -> String {
+    format!(
+        "torchmaster: entity overrides megatorch={} dreadlamp={}",
+        id_text(&overrides.mega),
+        id_text(&overrides.dread)
+    )
+}
+
+/// One override list as the readout names it: `[+id,-id]`, no quotes.
+fn id_text(list: &[EntityOverride]) -> String {
+    let entries: Vec<String> = list
+        .iter()
+        .map(|entry| {
+            let sign = if entry.deny { '+' } else { '-' };
+            format!("{sign}{}", entry.entity)
+        })
+        .collect();
+    format!("[{}]", entries.join(","))
+}
+
+/// Whether a candidate spawn of `entity` in `category` at `pos` is vetoed by
+/// any light in `lights`.
+///
+/// Like [`blocks`], but each light's entity list is its category default
+/// adjusted by that kind's entity-list overrides: a `+` entry denies an entity
+/// whose category the light does not veto, and a `-` entry allows one it does
+/// (`EntityFilterList.java:38-70`, `MegatorchEntityBlockingLight.java:27-33`).
+#[must_use]
+pub fn blocks_entity(
+    dimension: &str,
+    category: &str,
+    entity: &str,
+    pos: [i32; 3],
+    lights: &[Light],
+    settings: Settings,
+    overrides: &EntityOverrides,
+) -> bool {
+    lights.iter().any(|light| {
+        light.dimension == dimension
+            && in_range(light.pos, pos, settings.radius(light.kind))
+            && overrides.blocks(light.kind, entity, category)
+    })
+}
+
+/// The one entity type the phantom hook names: upstream's
+/// `onPlayerSpawnPhantoms` asks `shouldBlockEntityType(EntityType.PHANTOM, …)`
+/// (`TorchmasterEventHandler.java:106-129`).
+pub const PHANTOM: &str = "minecraft:phantom";
 
 /// Whether a phantom spawn attempt near the player at `pos` is vetoed.
 ///
-/// A phantom is in the `monster` category, so only the Mega Torch's list matches;
-/// the Dread Lamp's friendly list does not. The veto uses the player's block
-/// position and the dimension their level names, never a guessed range.
+/// Upstream's `onPlayerSpawnPhantoms` calls `shouldBlockEntityType(EntityType.PHANTOM,
+/// level, player.position(), MobSpawnType.NATURAL)` — the same mega-torch rule as
+/// the natural-spawn veto, so the range is `megaTorchRadius`. A phantom is in the
+/// `monster` category, so only the Mega Torch's list matches by default; the
+/// Dread Lamp's friendly list does not. The entity list is the light's category
+/// list adjusted by the entity-list overrides, exactly as on the natural path
+/// (`FilteredLightManager.shouldBlockEntityType` consults the same registry
+/// here), so a `-minecraft:phantom` entry re-opens this veto and a `+` entry on
+/// either light's list can close it.
+/// Source: `common/.../events/TorchmasterEventHandler.java:106-129`.
 #[must_use]
-pub fn phantom_veto(dimension: &str, pos: [i32; 3], lights: &[Light]) -> bool {
-    blocks(dimension, "monster", pos, lights, PHANTOM_RADIUS)
+pub fn phantom_veto(
+    dimension: &str,
+    pos: [i32; 3],
+    lights: &[Light],
+    settings: Settings,
+    overrides: &EntityOverrides,
+) -> bool {
+    blocks_entity(
+        dimension, "monster", PHANTOM, pos, lights, settings, overrides,
+    )
 }
-
-/// The radius upstream's `onVillageSiege` uses.
-///
-/// `MegatorchEntityBlockingLight.shouldBlockVillageZombieRaid` calls the same
-/// cubic `IDistanceLogic.Cubic.isPositionInRange` as the natural-spawn veto,
-/// with `megaTorchRadius` (default 64) — not a separate siege setting.
-/// Source: `MegatorchEntityBlockingLight.java:35-38`,
-/// `TorchmasterNeoforgeConfig.java:67-70`,
-/// `TorchmasterEventHandler.java:131-149`.
-pub const SIEGE_RADIUS: i32 = RADIUS;
 
 /// Whether a village siege that found `pos` is vetoed by any light in `lights`.
 ///
 /// Upstream's `FilteredLightManager.shouldBlockVillageZombieRaid` ORs every
 /// registered light's `shouldBlockVillageZombieRaid(pos)`; the Mega Torch's is
-/// the cubic radius check (with **no** entity-type filter — a siege is by
-/// definition a zombie raid) and the Dread Lamp's returns `false`
-/// unconditionally (`DreadLampEntityBlockingLight.java:35-39`). The port keeps
-/// that asymmetry: only a Mega Torch in the same dimension and within
-/// `SIEGE_RADIUS` vetoes, regardless of the attempted spawn's category.
+/// the cubic radius check with `megaTorchRadius` (with **no** entity-type filter
+/// — a siege is by definition a zombie raid) and the Dread Lamp's returns
+/// `false` unconditionally (`DreadLampEntityBlockingLight.java:35-39`). The port
+/// keeps that asymmetry: only a Mega Torch in the same dimension and within the
+/// configured Mega Torch radius vetoes, regardless of the attempted spawn's
+/// category. Source: `MegatorchEntityBlockingLight.java:35-38`,
+/// `TorchmasterNeoforgeConfig.java:67-70`, `TorchmasterEventHandler.java:131-149`.
 #[must_use]
-pub fn siege_veto(dimension: &str, pos: [i32; 3], lights: &[Light]) -> bool {
+pub fn siege_veto(dimension: &str, pos: [i32; 3], lights: &[Light], settings: Settings) -> bool {
+    // `onVillageSiege` returns before the registry check when the toggle is off
+    // (`TorchmasterEventHandler.java:134`), so no light can veto the raid.
+    if !settings.block_village_sieges {
+        return false;
+    }
     lights.iter().any(|light| {
         light.dimension == dimension
             && light.kind == LightKind::MegaTorch
-            && in_range(light.pos, pos, SIEGE_RADIUS)
+            && in_range(light.pos, pos, settings.mega_torch_radius)
     })
+}
+
+/// Whether an **artificial** spawn of `entity` in `category` at `pos` is vetoed by `lights`.
+///
+/// `potential_spawns` only sees the natural path. Upstream's `CheckSpawn`
+/// handler checks the same registry for non-natural reasons too, but only when
+/// `blockOnlyNaturalSpawns` is `false` (`TorchmasterEventHandler.java:86-87`);
+/// with the default `true` every artificial spawn is left to the game. The
+/// caller at `finalize_spawn` decides which reasons upstream would widen to and
+/// supplies the unspawned mob's type and category word; this rule is the flag
+/// plus the same light/entity-list/dimension/range test as [`blocks_entity`],
+/// so the entity-list overrides adjust it exactly as they do the natural path
+/// (upstream consults one registry at every gate).
+#[must_use]
+pub fn artificial_spawn_veto(
+    dimension: &str,
+    category: &str,
+    entity: &str,
+    pos: [i32; 3],
+    lights: &[Light],
+    settings: Settings,
+    overrides: &EntityOverrides,
+) -> bool {
+    !settings.block_only_natural_spawns
+        && blocks_entity(
+            dimension, category, entity, pos, lights, settings, overrides,
+        )
 }
 
 /// Insert `light`, replacing a light already at the same dimension and
@@ -353,7 +752,8 @@ pub struct Flare {
     pub children: Vec<[i32; 3]>,
     /// Where the next placement attempt resumes in [`flare_offsets`].
     pub cursor: usize,
-    /// Ticks since placement; placement is attempted every [`FLARE_TICK_RATE`].
+    /// Ticks since placement; placement is attempted every configured
+    /// `feralFlareTickRate`.
     pub ticks: u64,
 }
 
@@ -501,47 +901,61 @@ pub fn is_invisible_light(name: &str) -> bool {
     name == INVISIBLE_LIGHT
 }
 
-/// The candidate offsets, nearest first, for one placement attempt.
+/// The candidate offsets, nearest first, for one placement attempt at `radius`.
 ///
 /// Upstream picks a uniformly random cell of a `2r × 2r × 2r` cube
 /// (`FeralFlareLanternBlockEntity.java:78-84`). The port walks the same radius in
 /// a fixed, nearest-first order instead: the pin exposes no per-lantern random
 /// stream at the level tick, and a deterministic order makes the placement
 /// observable within a bounded in-game wait and reproducible in a unit test.
-/// The set of cells, the empty/dark checks and the cap are unchanged.
+/// The set of cells, the empty/dark checks and the cap are unchanged. The
+/// default radius's walk is built once and borrowed; any other radius is built
+/// on demand.
 #[must_use]
-pub fn flare_offsets() -> &'static [[i32; 3]] {
+pub fn flare_offsets(radius: i32) -> Cow<'static, [[i32; 3]]> {
+    if radius == FLARE_RADIUS {
+        return Cow::Borrowed(default_offsets());
+    }
+    Cow::Owned(build_offsets(radius))
+}
+
+/// The default radius's walk, built once: the lantern ticks every few ticks.
+fn default_offsets() -> &'static [[i32; 3]] {
     static OFFSETS: OnceLock<Vec<[i32; 3]>> = OnceLock::new();
-    OFFSETS.get_or_init(|| {
-        let axis: Vec<i32> = (0..=FLARE_RADIUS)
-            .flat_map(|d| if d == 0 { vec![0] } else { vec![d, -d] })
-            .collect();
-        let mut offsets = Vec::with_capacity(axis.len().saturating_pow(3));
-        for &x in &axis {
-            for &y in &axis {
-                for &z in &axis {
-                    offsets.push([x, y, z]);
-                }
+    OFFSETS.get_or_init(|| build_offsets(FLARE_RADIUS))
+}
+
+/// Every cell of the `2r+1` cube, nearest first: by the largest axis distance,
+/// then the Manhattan distance, then the coordinates, so the walk is stable.
+fn build_offsets(radius: i32) -> Vec<[i32; 3]> {
+    let axis: Vec<i32> = (0..=radius)
+        .flat_map(|d| if d == 0 { vec![0] } else { vec![d, -d] })
+        .collect();
+    let mut offsets = Vec::with_capacity(axis.len().saturating_pow(3));
+    for &x in &axis {
+        for &y in &axis {
+            for &z in &axis {
+                offsets.push([x, y, z]);
             }
         }
-        offsets.sort_by_key(|o| {
-            let max = o.iter().map(|v| v.abs()).max().unwrap_or(0);
-            let manhattan = o.iter().map(|v| v.abs()).sum::<i32>();
-            (max, manhattan, o[0], o[1], o[2])
-        });
-        offsets
-    })
+    }
+    offsets.sort_by_key(|o| {
+        let max = o.iter().map(|v| v.abs()).max().unwrap_or(0);
+        let manhattan = o.iter().map(|v| v.abs()).sum::<i32>();
+        (max, manhattan, o[0], o[1], o[2])
+    });
+    offsets
 }
 
 /// The next empty, dark cell in the lantern's radius, or `None` if none is left.
 ///
-/// `valid` is the game-side check (loaded, `minecraft:air`, block light below
-/// [`FLARE_MIN_LIGHT`]); keeping it a closure leaves this function pure.
-pub fn next_candidate<F>(flare: &mut Flare, valid: F) -> Option<[i32; 3]>
+/// `valid` is the game-side check (loaded, `minecraft:air`, block light below the
+/// configured `feralFlareMinLightLevel`); keeping it a closure leaves this pure.
+pub fn next_candidate<F>(flare: &mut Flare, radius: i32, valid: F) -> Option<[i32; 3]>
 where
     F: Fn([i32; 3]) -> bool,
 {
-    let offsets = flare_offsets();
+    let offsets = flare_offsets(radius);
     for step in 0..offsets.len() {
         let index = (flare.cursor + step) % offsets.len();
         let [dx, dy, dz] = offsets[index];
@@ -693,6 +1107,10 @@ mod tests {
         }
     }
 
+    fn entry(text: &str) -> EntityOverride {
+        parse_override(text).expect("a valid override")
+    }
+
     #[test]
     fn the_mega_torch_vetoes_only_the_monster_category() {
         assert!(LightKind::MegaTorch.blocks_category("monster"));
@@ -779,14 +1197,14 @@ mod tests {
             "monster",
             [10, 64, 10],
             &lights,
-            RADIUS
+            Settings::default()
         ));
         assert!(blocks(
             "minecraft:overworld",
             "monster",
             [0, 129, 0],
             &lights,
-            RADIUS
+            Settings::default()
         ));
         // A different dimension, a category the torch ignores, or a far cell.
         assert!(!blocks(
@@ -794,21 +1212,21 @@ mod tests {
             "monster",
             [10, 64, 10],
             &lights,
-            RADIUS
+            Settings::default()
         ));
         assert!(!blocks(
             "minecraft:overworld",
             "creature",
             [10, 64, 10],
             &lights,
-            RADIUS
+            Settings::default()
         ));
         assert!(!blocks(
             "minecraft:overworld",
             "monster",
             [65, 64, 0],
             &lights,
-            RADIUS
+            Settings::default()
         ));
 
         // The dread lamp vetoes creatures in its own dimension only.
@@ -822,21 +1240,21 @@ mod tests {
             "creature",
             [10, 64, 10],
             &lamps,
-            RADIUS
+            Settings::default()
         ));
         assert!(!blocks(
             "minecraft:overworld",
             "monster",
             [10, 64, 10],
             &lamps,
-            RADIUS
+            Settings::default()
         ));
         assert!(!blocks(
             "minecraft:the_end",
             "creature",
             [10, 64, 10],
             &lamps,
-            RADIUS
+            Settings::default()
         ));
     }
 
@@ -987,12 +1405,12 @@ mod tests {
             pos[1] == 201 && pos[0].abs() <= 8 && pos[2].abs() <= 8 && distance >= 6
         };
         assert_eq!(
-            next_candidate(&mut flare, dark_and_empty),
+            next_candidate(&mut flare, FLARE_RADIUS, dark_and_empty),
             Some([-6, 201, 0])
         );
         // The cursor moves on: the next attempt must not pick the same cell twice.
         assert_ne!(
-            next_candidate(&mut flare, dark_and_empty),
+            next_candidate(&mut flare, FLARE_RADIUS, dark_and_empty),
             Some([-6, 201, 0])
         );
     }
@@ -1000,7 +1418,7 @@ mod tests {
     #[test]
     fn no_candidate_is_returned_when_the_whole_radius_is_unusable() {
         let mut flare = Flare::new("minecraft:overworld".to_owned(), [0, 201, 0]);
-        assert_eq!(next_candidate(&mut flare, |_| false), None);
+        assert_eq!(next_candidate(&mut flare, FLARE_RADIUS, |_| false), None);
     }
 
     #[test]
@@ -1165,14 +1583,26 @@ mod tests {
         // Upstream's `onPlayerSpawnPhantoms` asks `shouldBlockEntityType(PHANTOM,
         // level, player.position(), NATURAL)`: the same mega-torch rule as the
         // natural-spawn veto, with `megaTorchRadius` (default 64).
-        assert_eq!(PHANTOM_RADIUS, 64);
+        assert_eq!(Settings::default().mega_torch_radius, 64);
         let lights = vec![light(
             "minecraft:overworld",
             [0, 201, 0],
             LightKind::MegaTorch,
         )];
-        assert!(phantom_veto("minecraft:overworld", [0, 201, 0], &lights));
-        assert!(phantom_veto("minecraft:overworld", [40, 201, 40], &lights));
+        assert!(phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            Settings::default(),
+            &EntityOverrides::default()
+        ));
+        assert!(phantom_veto(
+            "minecraft:overworld",
+            [40, 201, 40],
+            &lights,
+            Settings::default(),
+            &EntityOverrides::default()
+        ));
     }
 
     #[test]
@@ -1183,7 +1613,13 @@ mod tests {
             [0, 201, 0],
             LightKind::DreadLamp,
         )];
-        assert!(!phantom_veto("minecraft:overworld", [0, 201, 0], &lights));
+        assert!(!phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            Settings::default(),
+            &EntityOverrides::default()
+        ));
     }
 
     #[test]
@@ -1193,8 +1629,20 @@ mod tests {
             [0, 201, 0],
             LightKind::MegaTorch,
         )];
-        assert!(!phantom_veto("minecraft:overworld", [160, 201, 0], &lights));
-        assert!(!phantom_veto("minecraft:the_end", [0, 201, 0], &lights));
+        assert!(!phantom_veto(
+            "minecraft:overworld",
+            [160, 201, 0],
+            &lights,
+            Settings::default(),
+            &EntityOverrides::default()
+        ));
+        assert!(!phantom_veto(
+            "minecraft:the_end",
+            [0, 201, 0],
+            &lights,
+            Settings::default(),
+            &EntityOverrides::default()
+        ));
     }
 
     // ---- the village-siege veto (0.2.7) ---------------------------------------------
@@ -1204,14 +1652,24 @@ mod tests {
         // Upstream's `onVillageSiege` asks `shouldBlockVillageZombieRaid(pos)`;
         // on the Mega Torch that is the same cubic radius check as the natural
         // spawn veto, with `megaTorchRadius` (default 64) and no category filter.
-        assert_eq!(SIEGE_RADIUS, 64);
+        assert_eq!(Settings::default().mega_torch_radius, 64);
         let lights = vec![light(
             "minecraft:overworld",
             [0, 201, 0],
             LightKind::MegaTorch,
         )];
-        assert!(siege_veto("minecraft:overworld", [0, 201, 0], &lights));
-        assert!(siege_veto("minecraft:overworld", [40, 201, 40], &lights));
+        assert!(siege_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            Settings::default()
+        ));
+        assert!(siege_veto(
+            "minecraft:overworld",
+            [40, 201, 40],
+            &lights,
+            Settings::default()
+        ));
     }
 
     #[test]
@@ -1222,7 +1680,12 @@ mod tests {
             [0, 201, 0],
             LightKind::DreadLamp,
         )];
-        assert!(!siege_veto("minecraft:overworld", [0, 201, 0], &lights));
+        assert!(!siege_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            Settings::default()
+        ));
     }
 
     #[test]
@@ -1232,8 +1695,18 @@ mod tests {
             [0, 201, 0],
             LightKind::MegaTorch,
         )];
-        assert!(!siege_veto("minecraft:overworld", [160, 201, 0], &lights));
-        assert!(!siege_veto("minecraft:the_end", [0, 201, 0], &lights));
+        assert!(!siege_veto(
+            "minecraft:overworld",
+            [160, 201, 0],
+            &lights,
+            Settings::default()
+        ));
+        assert!(!siege_veto(
+            "minecraft:the_end",
+            [0, 201, 0],
+            &lights,
+            Settings::default()
+        ));
     }
     // ---- flare child-light persistence (0.2.8) --------------------------------------
 
@@ -1259,7 +1732,8 @@ mod tests {
     #[test]
     fn a_child_light_offset_survives_the_round_trip_for_every_radius_cell() {
         let origin = [160, 200, -32];
-        for offset in flare_offsets() {
+        let offsets = flare_offsets(FLARE_RADIUS);
+        for offset in offsets.iter().copied() {
             let target = [
                 origin[0] + offset[0],
                 origin[1] + offset[1],
@@ -1365,5 +1839,786 @@ mod tests {
         assert_eq!(STORE_FILE_NAME, "lights.tsv");
         assert_eq!(FLARE_FILE_NAME, "flares.tsv");
         assert_eq!(STORE_DIR_NAME, "torchmaster");
+    }
+
+    // ---- the blocking lights' config radii (0.2.12) --------------------------------
+
+    #[test]
+    fn the_config_defaults_are_upstreams_two_radii() {
+        // TorchmasterNeoforgeConfig.java:67-76: both radii default to 64.
+        let settings = Settings::default();
+        assert_eq!(settings.mega_torch_radius, 64);
+        assert_eq!(settings.dread_lamp_radius, 64);
+        assert_eq!(settings.radius(LightKind::MegaTorch), 64);
+        assert_eq!(settings.radius(LightKind::DreadLamp), 64);
+    }
+
+    #[test]
+    fn the_config_text_parses_both_radii_and_keeps_the_default_on_anything_else() {
+        let settings = parse_settings(
+            "# a comment\n[general]\nmegaTorchRadius = 200\ndreadLampRadius = 8\nunknown = 3\n",
+        );
+        assert_eq!(settings.mega_torch_radius, 200);
+        assert_eq!(settings.dread_lamp_radius, 8);
+        // A malformed value, a negative radius and a missing key all keep the default.
+        assert_eq!(
+            parse_settings("megaTorchRadius = wide\ndreadLampRadius = -4\n"),
+            Settings::default()
+        );
+        // The key is matched inside a section too, with or without spaces.
+        assert_eq!(
+            parse_settings("[general]\nmegaTorchRadius=12\n").mega_torch_radius,
+            12
+        );
+        // A radius of zero is a real setting (only the light's own cell), not a default.
+        assert_eq!(parse_settings("dreadLampRadius = 0\n").dread_lamp_radius, 0);
+    }
+
+    #[test]
+    fn the_default_config_text_round_trips() {
+        let text = format_settings(Settings::default());
+        assert!(text.contains("megaTorchRadius = 64"), "{text}");
+        assert!(text.contains("dreadLampRadius = 64"), "{text}");
+        assert_eq!(parse_settings(&text), Settings::default());
+        // And every non-default value the parser accepts survives its own text.
+        let settings = Settings {
+            mega_torch_radius: 7,
+            dread_lamp_radius: 200,
+            ..Settings::default()
+        };
+        assert_eq!(parse_settings(&format_settings(settings)), settings);
+    }
+
+    #[test]
+    fn each_light_vetoes_with_its_own_configured_radius() {
+        let lights = vec![
+            light("minecraft:overworld", [0, 64, 0], LightKind::MegaTorch),
+            light("minecraft:overworld", [0, 64, 8], LightKind::DreadLamp),
+        ];
+        // 10 blocks from the torch is inside 40, 10 from the lamp is outside 2.
+        let wide_mega = Settings {
+            mega_torch_radius: 40,
+            dread_lamp_radius: 2,
+            ..Settings::default()
+        };
+        assert!(blocks(
+            "minecraft:overworld",
+            "monster",
+            [10, 64, 0],
+            &lights,
+            wide_mega
+        ));
+        assert!(!blocks(
+            "minecraft:overworld",
+            "ambient",
+            [10, 64, 8],
+            &lights,
+            wide_mega
+        ));
+        // Swap which light is wide: the answers swap with the kind, not the position.
+        let wide_lamp = Settings {
+            mega_torch_radius: 2,
+            dread_lamp_radius: 40,
+            ..Settings::default()
+        };
+        assert!(!blocks(
+            "minecraft:overworld",
+            "monster",
+            [10, 64, 0],
+            &lights,
+            wide_lamp
+        ));
+        assert!(blocks(
+            "minecraft:overworld",
+            "ambient",
+            [10, 64, 8],
+            &lights,
+            wide_lamp
+        ));
+    }
+
+    // ---- the flare and pearl config keys (0.2.13) ------------------------------------
+
+    #[test]
+    fn the_flare_and_pearl_config_defaults_are_the_artefacts() {
+        // TorchmasterNeoforgeConfig.java:99-125: 16 / 5 / 10 / 255 / 1024.
+        let settings = Settings::default();
+        assert_eq!(settings.flare_radius, 16);
+        assert_eq!(settings.flare_tick_rate, 5);
+        assert_eq!(settings.flare_min_light, 10);
+        assert_eq!(settings.flare_hard_cap, 255);
+        assert_eq!(settings.pearl_durability, 1024);
+    }
+
+    #[test]
+    fn the_config_text_carries_every_flare_and_pearl_key() {
+        let text = format_settings(Settings::default());
+        for line in [
+            "feralFlareRadius = 16",
+            "feralFlareTickRate = 5",
+            "feralFlareMinLightLevel = 10",
+            "feralFlareLanternLightCountHardcap = 255",
+            "frozenPearlDurability = 1024",
+        ] {
+            assert!(text.contains(line), "{line} missing from {text}");
+        }
+        assert_eq!(parse_settings(&text), Settings::default());
+    }
+
+    #[test]
+    fn the_flare_and_pearl_keys_parse_and_out_of_range_values_are_clamped() {
+        let settings = parse_settings(
+            "feralFlareRadius = 8\nferalFlareTickRate = 2\nferalFlareMinLightLevel = 4\n\
+             feralFlareLanternLightCountHardcap = 3\nfrozenPearlDurability = 12\n",
+        );
+        assert_eq!(settings.flare_radius, 8);
+        assert_eq!(settings.flare_tick_rate, 2);
+        assert_eq!(settings.flare_min_light, 4);
+        assert_eq!(settings.flare_hard_cap, 3);
+        assert_eq!(settings.pearl_durability, 12);
+        // A malformed or negative value keeps the default.
+        assert_eq!(
+            parse_settings(
+                "feralFlareRadius = wide\nferalFlareTickRate = -2\nferalFlareMinLightLevel = x\n\
+                 feralFlareLanternLightCountHardcap = -1\nfrozenPearlDurability = nope\n"
+            ),
+            Settings::default()
+        );
+        // Upstream's defineInRange bounds clamp the value, they do not overflow it
+        // (`:102,107,112,120,125`).
+        let clamped = parse_settings(
+            "feralFlareRadius = 500\nferalFlareTickRate = 0\nferalFlareMinLightLevel = 20\n\
+             feralFlareLanternLightCountHardcap = 40000\nfrozenPearlDurability = 40000\n",
+        );
+        assert_eq!(clamped.flare_radius, 127);
+        assert_eq!(clamped.flare_tick_rate, 1);
+        assert_eq!(clamped.flare_min_light, 15);
+        assert_eq!(clamped.flare_hard_cap, 32767);
+        assert_eq!(clamped.pearl_durability, 32767);
+    }
+
+    #[test]
+    fn the_lantern_walks_the_radius_the_settings_name() {
+        assert_eq!(flare_offsets(0).len(), 1);
+        assert_eq!(flare_offsets(1).len(), 27);
+        assert_eq!(flare_offsets(2).len(), 125);
+        // The default radius is the same 33^3 walk as before the setting existed.
+        assert_eq!(flare_offsets(FLARE_RADIUS).len(), 33usize.pow(3));
+        // A flare never proposes a cell outside the radius it was handed.
+        let mut flare = Flare::new("minecraft:overworld".to_owned(), [10, 201, 0]);
+        let mut seen = Vec::new();
+        for _ in 0..125 {
+            let pos =
+                next_candidate(&mut flare, 2, |_| true).expect("a radius-2 walk has 125 cells");
+            seen.push(pos);
+        }
+        let span = |axis: usize| {
+            let values = seen.iter().map(|pos| pos[axis]);
+            (values.clone().min().unwrap(), values.max().unwrap())
+        };
+        assert_eq!(span(0), (8, 12));
+        assert_eq!(span(1), (199, 203));
+        assert_eq!(span(2), (-2, 2));
+    }
+
+    #[test]
+    fn a_hardcap_of_two_stops_the_lantern_at_two() {
+        let settings = parse_settings("feralFlareLanternLightCountHardcap = 2\n");
+        assert!(should_place(
+            5,
+            1,
+            settings.flare_tick_rate,
+            settings.flare_hard_cap
+        ));
+        assert!(!should_place(
+            5,
+            2,
+            settings.flare_tick_rate,
+            settings.flare_hard_cap
+        ));
+        // The configured tick rate gates the same attempt cadence.
+        let fast = parse_settings("feralFlareTickRate = 2\n");
+        assert!(should_place(
+            2,
+            0,
+            fast.flare_tick_rate,
+            fast.flare_hard_cap
+        ));
+        assert!(!should_place(
+            3,
+            0,
+            fast.flare_tick_rate,
+            fast.flare_hard_cap
+        ));
+    }
+
+    #[test]
+    fn the_pearl_spends_against_the_configured_durability() {
+        let settings = parse_settings("frozenPearlDurability = 2\n");
+        let lights = [[1, 0, 0], [2, 0, 0], [3, 0, 0]];
+        let (removed, charges) = pearl_removals([0, 0, 0], &lights, settings.pearl_durability, 0);
+        assert_eq!(removed.len(), 2);
+        assert_eq!(charges, 2);
+    }
+
+    #[test]
+    fn phantom_and_siege_follow_the_mega_torch_radius_not_a_fixed_64() {
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 201, 0],
+            LightKind::MegaTorch,
+        )];
+        let small = Settings {
+            mega_torch_radius: 4,
+            dread_lamp_radius: 64,
+            ..Settings::default()
+        };
+        assert!(!phantom_veto(
+            "minecraft:overworld",
+            [20, 201, 0],
+            &lights,
+            small,
+            &EntityOverrides::default()
+        ));
+        assert!(!siege_veto(
+            "minecraft:overworld",
+            [20, 201, 0],
+            &lights,
+            small
+        ));
+        let wide = Settings {
+            mega_torch_radius: 200,
+            dread_lamp_radius: 64,
+            ..Settings::default()
+        };
+        assert!(phantom_veto(
+            "minecraft:overworld",
+            [160, 201, 0],
+            &lights,
+            wide,
+            &EntityOverrides::default()
+        ));
+        assert!(siege_veto(
+            "minecraft:overworld",
+            [160, 201, 0],
+            &lights,
+            wide
+        ));
+    }
+
+    // ---- the expressible config toggles (0.2.14) -------------------------------------
+
+    #[test]
+    fn the_two_toggle_defaults_are_upstreams_true() {
+        // TorchmasterNeoforgeConfig.java:52-65: `blockOnlyNaturalSpawns` and
+        // `blockVillageSieges` both default to true.
+        let settings = Settings::default();
+        assert!(settings.block_only_natural_spawns);
+        assert!(settings.block_village_sieges);
+    }
+
+    #[test]
+    fn the_config_text_carries_both_toggles_and_parses_them() {
+        let text = format_settings(Settings::default());
+        assert!(text.contains("blockOnlyNaturalSpawns = true"), "{text}");
+        assert!(text.contains("blockVillageSieges = true"), "{text}");
+        assert_eq!(parse_settings(&text), Settings::default());
+        let off = parse_settings("blockOnlyNaturalSpawns = false\nblockVillageSieges = false\n");
+        assert!(!off.block_only_natural_spawns);
+        assert!(!off.block_village_sieges);
+        // A malformed value keeps the default, exactly as the numeric keys do.
+        assert_eq!(
+            parse_settings("blockOnlyNaturalSpawns = maybe\nblockVillageSieges = 0\n"),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn the_settings_readout_names_every_effective_value() {
+        let line = settings_line(Settings::default());
+        for part in [
+            "megaTorchRadius=64",
+            "dreadLampRadius=64",
+            "feralFlareRadius=16",
+            "feralFlareTickRate=5",
+            "feralFlareMinLightLevel=10",
+            "feralFlareLanternLightCountHardcap=255",
+            "frozenPearlDurability=1024",
+            "blockOnlyNaturalSpawns=true",
+            "blockVillageSieges=true",
+        ] {
+            assert!(line.contains(part), "{part} missing from {line}");
+        }
+        let off = parse_settings("blockOnlyNaturalSpawns = false\nblockVillageSieges = false\n");
+        let line = settings_line(off);
+        assert!(line.contains("blockOnlyNaturalSpawns=false"), "{line}");
+        assert!(line.contains("blockVillageSieges=false"), "{line}");
+    }
+
+    #[test]
+    fn the_siege_veto_honours_block_village_sieges() {
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 201, 0],
+            LightKind::MegaTorch,
+        )];
+        assert!(siege_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            Settings::default()
+        ));
+        let off = Settings {
+            block_village_sieges: false,
+            ..Settings::default()
+        };
+        assert!(
+            !siege_veto("minecraft:overworld", [0, 201, 0], &lights, off),
+            "blockVillageSieges=false must let the raid through a torch that would veto it"
+        );
+    }
+
+    #[test]
+    fn only_the_widened_mode_vetoes_artificial_spawns() {
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 201, 0],
+            LightKind::MegaTorch,
+        )];
+        let overrides = EntityOverrides::default();
+        // The default leaves every artificial spawn to the game (upstream's
+        // `blockOnlyNaturalSpawns = true`).
+        assert!(!artificial_spawn_veto(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            [4, 201, 4],
+            &lights,
+            Settings::default(),
+            &overrides
+        ));
+        let widened = Settings {
+            block_only_natural_spawns: false,
+            ..Settings::default()
+        };
+        assert!(artificial_spawn_veto(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &overrides
+        ));
+        // It is still the same light/category/dimension/range rule underneath.
+        assert!(!artificial_spawn_veto(
+            "minecraft:overworld",
+            "creature",
+            "minecraft:zombie",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &overrides
+        ));
+        assert!(!artificial_spawn_veto(
+            "minecraft:the_nether",
+            "monster",
+            "minecraft:zombie",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &overrides
+        ));
+        assert!(!artificial_spawn_veto(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            [400, 201, 4],
+            &lights,
+            widened,
+            &overrides
+        ));
+    }
+
+    // ---- the entity-list overrides (0.2.15) -------------------------------------------
+
+    #[test]
+    fn an_override_is_a_signed_namespaced_entity_id() {
+        assert_eq!(
+            parse_override("+minecraft:pig"),
+            Some(EntityOverride {
+                deny: true,
+                entity: "minecraft:pig".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_override("-gaia:dryad"),
+            Some(EntityOverride {
+                deny: false,
+                entity: "gaia:dryad".to_owned(),
+            })
+        );
+        // Upstream's FILTER_PATTERN needs the sign, a namespace and a colon.
+        for invalid in [
+            "",
+            "minecraft:pig",
+            "+pig",
+            "+minecraft:",
+            "+:pig",
+            "+Minecraft:Pig",
+            "+minecraft:pig ",
+            "++minecraft:pig",
+        ] {
+            assert_eq!(parse_override(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn the_override_keys_parse_quoted_lists_in_file_order() {
+        let text = "megaTorchEntityBlockListOverrides = [\"+minecraft:pig\", \"-minecraft:creeper\"]\n\
+                    dreadLampEntityBlockListOverrides = [\"-minecraft:pig\"]\n";
+        let overrides = parse_overrides(text);
+        assert_eq!(
+            overrides.mega,
+            vec![
+                EntityOverride {
+                    deny: true,
+                    entity: "minecraft:pig".to_owned(),
+                },
+                EntityOverride {
+                    deny: false,
+                    entity: "minecraft:creeper".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(overrides.dread.len(), 1);
+        // A list wrapped over lines is the same list; a comment and a malformed
+        // entry are skipped, as upstream's validator skips them.
+        let wrapped = "megaTorchEntityBlockListOverrides = [\n  \"+minecraft:pig\", # keep\n  \"nonsense\",\n  \"-minecraft:creeper\",\n]\n";
+        let expected = EntityOverrides {
+            mega: overrides.mega.clone(),
+            ..EntityOverrides::default()
+        };
+        assert_eq!(parse_overrides(wrapped), expected);
+        // No keys, and the scalar settings, are no overrides.
+        assert!(parse_overrides("megaTorchRadius = 64\n").is_empty());
+        assert!(EntityOverrides::default().is_empty());
+    }
+
+    #[test]
+    fn a_removal_override_lets_one_monster_through_the_mega_torch() {
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 200, 0],
+            LightKind::MegaTorch,
+        )];
+        let settings = Settings::default();
+        let pos = [4, 201, 4];
+        let none = EntityOverrides::default();
+        assert!(blocks_entity(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:creeper",
+            pos,
+            &lights,
+            settings,
+            &none
+        ));
+        assert!(blocks_entity(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            pos,
+            &lights,
+            settings,
+            &none
+        ));
+        let overrides = EntityOverrides {
+            mega: vec![entry("-minecraft:creeper")],
+            ..EntityOverrides::default()
+        };
+        assert!(!blocks_entity(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:creeper",
+            pos,
+            &lights,
+            settings,
+            &overrides
+        ));
+        assert!(blocks_entity(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            pos,
+            &lights,
+            settings,
+            &overrides
+        ));
+        // The light's dimension and range still decide, override or not.
+        assert!(!blocks_entity(
+            "minecraft:the_nether",
+            "monster",
+            "minecraft:creeper",
+            pos,
+            &lights,
+            settings,
+            &overrides
+        ));
+        assert!(!blocks_entity(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:creeper",
+            [400, 201, 4],
+            &lights,
+            settings,
+            &overrides
+        ));
+    }
+
+    #[test]
+    fn an_addition_override_blocks_beyond_the_category() {
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 200, 0],
+            LightKind::MegaTorch,
+        )];
+        let settings = Settings::default();
+        let pos = [4, 201, 4];
+        let overrides = EntityOverrides {
+            mega: vec![entry("+minecraft:pig")],
+            ..EntityOverrides::default()
+        };
+        // A pig is `creature`, which the Mega Torch does not veto by category.
+        assert!(blocks_entity(
+            "minecraft:overworld",
+            "creature",
+            "minecraft:pig",
+            pos,
+            &lights,
+            settings,
+            &overrides
+        ));
+        assert!(!blocks_entity(
+            "minecraft:overworld",
+            "creature",
+            "minecraft:cow",
+            pos,
+            &lights,
+            settings,
+            &overrides
+        ));
+        // The Dread Lamp reads its own list, so the Mega Torch's entry is not its.
+        let lamp = vec![light(
+            "minecraft:overworld",
+            [0, 200, 0],
+            LightKind::DreadLamp,
+        )];
+        assert!(!blocks_entity(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:pig",
+            pos,
+            &lamp,
+            settings,
+            &overrides
+        ));
+    }
+
+    #[test]
+    fn a_later_override_wins_over_an_earlier_one() {
+        // EntityFilterList.applyListOverrides applies the entries in order.
+        let mut overrides = EntityOverrides {
+            mega: vec![entry("-minecraft:creeper"), entry("+minecraft:creeper")],
+            ..EntityOverrides::default()
+        };
+        let blocked = overrides.blocks(LightKind::MegaTorch, "minecraft:creeper", "monster");
+        assert!(blocked);
+        overrides.mega.reverse();
+        let allowed = overrides.blocks(LightKind::MegaTorch, "minecraft:creeper", "monster");
+        assert!(!allowed);
+        // The readout names the entries the config text carries.
+        assert_eq!(
+            overrides_line(&overrides),
+            "torchmaster: entity overrides megatorch=[+minecraft:creeper,-minecraft:creeper] dreadlamp=[]"
+        );
+    }
+
+    // ---- the entity-list overrides on the phantom and artificial paths (0.2.16) --------
+
+    #[test]
+    fn the_phantom_rule_names_the_phantom_and_reads_its_override() {
+        assert_eq!(PHANTOM, "minecraft:phantom");
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 201, 0],
+            LightKind::MegaTorch,
+        )];
+        let settings = Settings::default();
+        let none = EntityOverrides::default();
+        assert!(phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            settings,
+            &none
+        ));
+        let allowed = EntityOverrides {
+            mega: vec![entry("-minecraft:phantom")],
+            ..EntityOverrides::default()
+        };
+        assert!(!phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            settings,
+            &allowed
+        ));
+        // Order decides, exactly as on the natural path.
+        let denied_again = EntityOverrides {
+            mega: vec![entry("-minecraft:phantom"), entry("+minecraft:phantom")],
+            ..EntityOverrides::default()
+        };
+        assert!(phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            settings,
+            &denied_again
+        ));
+    }
+
+    #[test]
+    fn a_dread_lamp_override_can_add_a_phantom_to_its_own_list() {
+        // Upstream applies the overrides to each light's registry
+        // (`Torchmaster.onWorldLoaded`), so a `+` on the Dread Lamp really does
+        // add the phantom to the lamp's block list.
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 201, 0],
+            LightKind::DreadLamp,
+        )];
+        let settings = Settings::default();
+        assert!(!phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            settings,
+            &EntityOverrides::default()
+        ));
+        let added = EntityOverrides {
+            dread: vec![entry("+minecraft:phantom")],
+            ..EntityOverrides::default()
+        };
+        assert!(phantom_veto(
+            "minecraft:overworld",
+            [0, 201, 0],
+            &lights,
+            settings,
+            &added
+        ));
+    }
+
+    #[test]
+    fn an_override_adjusts_the_widened_artificial_spawn_veto() {
+        let lights = vec![light(
+            "minecraft:overworld",
+            [0, 201, 0],
+            LightKind::MegaTorch,
+        )];
+        let widened = Settings {
+            block_only_natural_spawns: false,
+            ..Settings::default()
+        };
+        let none = EntityOverrides::default();
+        assert!(artificial_spawn_veto(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &none
+        ));
+        let allowed = EntityOverrides {
+            mega: vec![entry("-minecraft:zombie")],
+            ..EntityOverrides::default()
+        };
+        assert!(!artificial_spawn_veto(
+            "minecraft:overworld",
+            "monster",
+            "minecraft:zombie",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &allowed
+        ));
+        // A `+` entry denies an entity its category would not veto.
+        let added = EntityOverrides {
+            mega: vec![entry("+minecraft:pig")],
+            ..EntityOverrides::default()
+        };
+        assert!(artificial_spawn_veto(
+            "minecraft:overworld",
+            "creature",
+            "minecraft:pig",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &added
+        ));
+        assert!(!artificial_spawn_veto(
+            "minecraft:overworld",
+            "creature",
+            "minecraft:cow",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &added
+        ));
+        // The toggle still gates the widened path, override or not.
+        assert!(!artificial_spawn_veto(
+            "minecraft:overworld",
+            "creature",
+            "minecraft:pig",
+            [4, 201, 4],
+            &lights,
+            Settings::default(),
+            &added
+        ));
+        // And so do the light's dimension and range.
+        assert!(!artificial_spawn_veto(
+            "minecraft:the_nether",
+            "creature",
+            "minecraft:pig",
+            [4, 201, 4],
+            &lights,
+            widened,
+            &added
+        ));
+    }
+
+    #[test]
+    fn the_override_text_round_trips() {
+        let text = format_overrides(&EntityOverrides::default());
+        assert!(
+            text.contains("megaTorchEntityBlockListOverrides = []"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dreadLampEntityBlockListOverrides = []"),
+            "{text}"
+        );
+        assert_eq!(parse_overrides(&text), EntityOverrides::default());
+        let overrides = EntityOverrides {
+            mega: vec![entry("+minecraft:pig")],
+            dread: vec![entry("-minecraft:bat")],
+        };
+        let round_trip = parse_overrides(&format_overrides(&overrides));
+        assert_eq!(round_trip, overrides);
+        assert_eq!(
+            overrides_line(&overrides),
+            "torchmaster: entity overrides megatorch=[+minecraft:pig] dreadlamp=[-minecraft:bat]"
+        );
     }
 }
