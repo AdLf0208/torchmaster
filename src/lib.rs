@@ -24,26 +24,30 @@
 pub mod runtime;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mod_api::{
-    self, BlockChangedEvent, BlockState, BlockUpdateFlags, ChunkLoadEvent, Command, EquipmentSlot,
-    FinalizeSpawnEvent, Flow, Hand, Hooks, Host, HostSide, InteractionResult, ItemPart, LevelHost,
-    LevelRef, LevelTickPostEvent, LightLayer, PhantomSpawnResult, PlayerSpawnPhantomsEvent,
-    PotentialSpawnsEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, ServerStartedEvent, SpawnReason, Text, UseItemEvent,
-    VillageSiegeEvent, WorldLifecycleEvent, WorldPhase,
+    self, BlockChangedEvent, BlockState, BlockUpdateFlags, ChunkLoadEvent, Command, Config,
+    ConfigKind, ConfigLoadingEvent, ConfigReloadingEvent, EquipmentSlot, FinalizeSpawnEvent, Flow,
+    Hand, Heightmap, Hooks, Host, HostSide, InteractionResult, ItemPart, LevelHost, LevelRef,
+    LevelTickPostEvent, LightLayer, PhantomSpawnResult, PlayerSpawnPhantomsEvent,
+    PotentialSpawnsEvent, RandomSource, RegisterCommandsEvent, RegisterConfigsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent, SpawnReason, Text,
+    UseItemEvent, VillageSiegeEvent, WorldLifecycleEvent, WorldPhase,
 };
 
 use runtime::{
-    FLARE_FILE_NAME, FLARE_HARD_CAP, FLARE_MIN_LIGHT, FLARE_TICK_RATE, FROZEN_PEARL, Flare,
-    INVISIBLE_LIGHT, Light, LightKind, PEARL_RADIUS, RADIUS, READOUT_DENIED, READOUT_LEVEL,
-    STORE_DIR_NAME, STORE_FILE_NAME, blocks, count_line, file_problem, flare_restore,
-    format_flares, format_lights, is_flare_block, is_invisible_light, is_residual_light,
-    light_lines, next_candidate, parse_flares, parse_lights, pearl_removals, phantom_veto,
-    readout_permitted, remove, should_place, siege_veto, spawner_light_suppresses, take_flare,
-    upsert, upsert_flare,
+    FLARE_FILE_NAME, FROZEN_PEARL, Flare, INVISIBLE_LIGHT, Light, LightKind, PEARL_RADIUS,
+    READOUT_DENIED, READOUT_LEVEL, STORE_DIR_NAME, STORE_FILE_NAME, Settings,
+    artificial_spawn_veto, blocks, count_line, file_problem, flare_cell, flare_clamp_y,
+    flare_restore, flare_surface, format_flares, format_lights, format_settings, is_flare_block,
+    is_invisible_light, is_residual_light, light_lines, parse_flares, parse_lights, parse_settings,
+    pearl_removals, phantom_veto, readout_permitted, remove, settings_line, should_place,
+    siege_veto, spawner_light_suppresses, take_flare, upsert, upsert_flare,
 };
+
+/// The mod id the config file is registered under (`horizon-mod.toml`'s `id`).
+const MOD_ID: &str = "torchmaster";
 
 /// The lights live in `<world>/torchmaster/lights.tsv`, the path the retired bundle used,
 /// so a world that already has that file keeps its lights.
@@ -81,15 +85,21 @@ struct Store {
     /// happen where a writable `LevelRef` is in hand.
     flare_removals: Vec<(String, [i32; 3])>,
     dirty: bool,
+    /// The blocking lights' radii, from `config/torchmaster-common.toml` (the upstream
+    /// defaults when the file or a key is missing or unreadable).
+    settings: Settings,
+    /// The two entity-list overrides from the same file, in its order.
+    overrides: runtime::EntityOverrides,
     /// A file the port could not read or write. The port once wrote this to the game log;
     /// `/torchmaster` reports it now, because R9 allows no logging crate.
     problem: Option<String>,
 }
 
-/// The mod's only state: the registry every hook below reads or writes.
+/// The mod's only state: the registry every hook below reads or writes, shared
+/// with the pearl Part so a config reload reaches both.
 #[derive(Default)]
 struct Mod {
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
 }
 
 #[mod_api::horizon_mod]
@@ -99,21 +109,76 @@ impl Hooks for Mod {
     /// artefact (`ModRegistry.java:97`), not from the mod's name.
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         let pearl = r.item_key(FROZEN_PEARL);
-        r.item_part(pearl, PearlPart);
+        r.item_part(
+            pearl,
+            PearlPart {
+                store: Arc::clone(&self.store),
+            },
+        );
+    }
+
+    /// Declare `config/torchmaster-common.toml` with upstream's defaults; the game
+    /// writes the text when the file is missing (NeoForge's `registerConfig`).
+    fn register_configs(&self, _host: HostSide<'_>, event: &mut RegisterConfigsEvent<'_>) {
+        let mut text = format_settings(Settings::default());
+        text.push_str(&runtime::format_overrides(
+            &runtime::EntityOverrides::default(),
+        ));
+        event
+            .configs
+            .push(Config::new(MOD_ID, ConfigKind::Common, &text));
+    }
+
+    /// The config was read: keep this mod's settings. Every mod hears every config,
+    /// so the file's owner is checked first.
+    fn config_loading(&self, _host: HostSide<'_>, event: &mut ConfigLoadingEvent<'_>) {
+        self.read_settings(event.config);
+    }
+
+    /// The file changed on disk: apply the new settings without a restart.
+    fn config_reloading(&self, _host: HostSide<'_>, event: &mut ConfigReloadingEvent<'_>) {
+        self.read_settings(event.config);
     }
 
     /// Natural spawning asks which mobs could spawn at `pos`: a mega torch or dread lamp in
     /// range vetoes the category by emptying that list, which is what `Flow::Cancel` does.
+    /// An entity-list override adjusts that per candidate (a `-id` lets that mob through, a
+    /// `+id` denies one the category does not veto): the entries are filtered instead, and
+    /// the list is cancelled only when nothing survives. With no overrides the answer is
+    /// exactly the whole-list veto it always was.
     /// The host is read-only here, as the spawn pass is.
     fn potential_spawns(&self, _host: &dyn Host, event: &mut PotentialSpawnsEvent<'_>) -> Flow {
         let store = self.store.lock().expect(LOCK);
-        if blocks(
-            event.dimension,
-            event.category,
-            event.pos,
-            &store.lights,
-            RADIUS,
-        ) {
+        if store.overrides.is_empty() {
+            if blocks(
+                event.dimension,
+                event.category,
+                event.pos,
+                &store.lights,
+                store.settings,
+            ) {
+                return Flow::Cancel;
+            }
+            return Flow::Continue;
+        }
+        let before = event.entries.len();
+        // Copy the event's read-only fields out first: `retain` borrows the
+        // entries list mutably, and these are plain values.
+        let dimension = event.dimension;
+        let category = event.category;
+        let pos = event.pos;
+        event.entries.retain(|entry| {
+            !runtime::blocks_entity(
+                dimension,
+                category,
+                &entry.entity,
+                pos,
+                &store.lights,
+                store.settings,
+                &store.overrides,
+            )
+        });
+        if before > 0 && event.entries.is_empty() {
             return Flow::Cancel;
         }
         Flow::Continue
@@ -123,9 +188,10 @@ impl Hooks for Mod {
     /// natural-spawn veto uses: `shouldBlockEntityType(PHANTOM, level,
     /// player.position(), NATURAL)` (`TorchmasterEventHandler.java:106-129`). A
     /// Mega Torch within `megaTorchRadius` of an insomniac player therefore stops
-    /// the phantom attempt, while a Dread Lamp (friendly categories) does not.
-    /// The event begins with no result: returning `None` leaves vanilla's
-    /// default, and `Deny` is the one veto channel the stamped hook offers.
+    /// the phantom attempt, while a Dread Lamp (friendly categories) does not
+    /// unless one of its entity-list overrides adds the phantom. The event begins
+    /// with no result: returning `None` leaves vanilla's default, and `Deny` is
+    /// the one veto channel the stamped hook offers.
     fn player_spawn_phantoms(
         &self,
         host: &mut dyn ServerHost,
@@ -138,7 +204,13 @@ impl Hooks for Mod {
         let player = host.player(event.player)?;
         let dimension = player.dimension(&*host)?.to_string();
         let store = self.store.lock().expect(LOCK);
-        if phantom_veto(&dimension, event.pos, &store.lights) {
+        if phantom_veto(
+            &dimension,
+            event.pos,
+            &store.lights,
+            store.settings,
+            &store.overrides,
+        ) {
             return Some(PhantomSpawnResult::Deny);
         }
         None
@@ -155,54 +227,61 @@ impl Hooks for Mod {
         // The attempted position is an entity spawn position (x/z at the block
         // centre, y at the feet block); flooring recovers the whole block cell
         // that `runtime::in_range` reproduces upstream's cubic test against.
-        let pos = [
-            event.attempted_pos[0].floor() as i32,
-            event.attempted_pos[1].floor() as i32,
-            event.attempted_pos[2].floor() as i32,
-        ];
+        let pos = cell(event.attempted_pos);
         let store = self.store.lock().expect(LOCK);
-        if siege_veto(event.dimension, pos, &store.lights) {
+        if siege_veto(event.dimension, pos, &store.lights, store.settings) {
             return Flow::Cancel;
         }
         Flow::Continue
     }
 
-    /// A spawner asks for a mob. This is the one spawn path `potential_spawns` never
-    /// sees: upstream's `blockOnlyNaturalSpawns` default deliberately leaves spawners
-    /// alone, but a feral lantern's invisible light raises the block light at the
-    /// spawner cell, and vanilla's own limit says a spawner in bright light does not
-    /// run. The pin stamps `finalize_spawn` with both the spawner source and
-    /// `spawn_cancelled`, so this veto needs no invented hook and no fake readout.
+    /// A spawn is being finalized: the spawner light quietening (0.2.5) and, when
+    /// `blockOnlyNaturalSpawns` is false, the blocking lights on the artificial
+    /// reasons upstream widens its registry check to.
     fn finalize_spawn(&self, host: &dyn Host, event: &mut FinalizeSpawnEvent<'_>) -> Flow {
         // Only a spawner block (or trial spawner): spawn eggs, commands, breeding,
         // natural spawning and reinforcements are left to the game, as upstream does.
-        if !matches!(
+        if matches!(
             event.reason,
             SpawnReason::Spawner | SpawnReason::TrialSpawner
         ) {
-            return Flow::Continue;
+            // Read the light at the cell the spawn would occupy, not a guessed range:
+            // the lantern's `invisible_light` blocks are light 15, so the cell is above
+            // vanilla's limit wherever the lantern has lit the spawner's neighbourhood.
+            // Both handles are stamped: `EntitiesHost::level` resolves the dimension and
+            // `LevelRef::brightness` reads the stored block light (0..=15). The matched
+            // reason is the stamped spawner signal; the SDK's `SpawnSource` variant named
+            // after a type is deliberately not named here, because `uses.json` reads a
+            // bare `Block` as a construction and `fits --build 0b14f8a` then false-fails.
+            if let Some(level) = host.level(event.dimension)
+                && let Some(light) = level.brightness(host, LightLayer::Block, cell(event.pos))
+                && spawner_light_suppresses(light)
+            {
+                event.spawn_cancelled = true;
+            }
         }
-        // Read the light at the cell the spawn would occupy, not a guessed range:
-        // the lantern's `invisible_light` blocks are light 15, so the cell is above
-        // vanilla's limit wherever the lantern has lit the spawner's neighbourhood.
-        // Both handles are stamped: `EntitiesHost::level` resolves the dimension and
-        // `LevelRef::brightness` reads the stored block light (0..=15). The matched
-        // reason is the stamped spawner signal; the SDK's `SpawnSource` variant named
-        // after a type is deliberately not named here, because `uses.json` reads a
-        // bare `Block` as a construction and `fits --build 0b14f8a` then false-fails.
-        let Some(level) = host.level(event.dimension) else {
-            return Flow::Continue;
-        };
-        let cell = [
-            event.pos[0].floor() as i32,
-            event.pos[1].floor() as i32,
-            event.pos[2].floor() as i32,
-        ];
-        let Some(light) = level.brightness(host, LightLayer::Block, cell) else {
-            return Flow::Continue;
-        };
-        if spawner_light_suppresses(light) {
-            event.spawn_cancelled = true;
+        // `blockOnlyNaturalSpawns = false`: upstream also runs the registry on the
+        // artificial reasons (`TorchmasterEventHandler.java:86-87`), with the mob
+        // type's own list (category plus entity overrides). The mob type's own
+        // classification decides which light matches; a kind the pin cannot
+        // classify leaves the spawn to the game. `spawn_cancelled` is the field
+        // that stops the mob (the pin maps `Flow::Cancel` to a skipped
+        // finalization, which still adds an uninitialised mob).
+        if artificial_reason(event.reason)
+            && let Some(category) = artificial_category(host, event.kind)
+        {
+            let store = self.store.lock().expect(LOCK);
+            if artificial_spawn_veto(
+                event.dimension,
+                category,
+                event.kind,
+                cell(event.pos),
+                &store.lights,
+                store.settings,
+                &store.overrides,
+            ) {
+                event.spawn_cancelled = true;
+            }
         }
         Flow::Continue
     }
@@ -410,6 +489,9 @@ impl Hooks for Mod {
         event
             .commands
             .push(Command::op("torchmaster list", READOUT_LEVEL).denied_message(READOUT_DENIED));
+        event
+            .commands
+            .push(Command::op("torchmaster config", READOUT_LEVEL).denied_message(READOUT_DENIED));
     }
 
     /// The readout: the count, the lights themselves for `list`, and the last file problem.
@@ -438,6 +520,15 @@ impl Hooks for Mod {
                     readout(&self.store, true)
                 }
             }
+            ["torchmaster", "config"] => {
+                if !readout_permitted(event.source.permission().level()) {
+                    vec![READOUT_DENIED.to_owned()]
+                } else {
+                    let store = self.store.lock().expect(LOCK);
+                    let line = runtime::overrides_line(&store.overrides);
+                    vec![settings_line(store.settings), line]
+                }
+            }
             _ => return Flow::Continue,
         };
         for line in lines {
@@ -448,13 +539,29 @@ impl Hooks for Mod {
 }
 
 impl Mod {
+    /// Keep the settings when the config is this mod's. Every mod hears every
+    /// config, and another mod's text must never change this one's settings.
+    fn read_settings(&self, config: &mod_api::ConfigFile) {
+        if config.mod_id != MOD_ID {
+            return;
+        }
+        let settings = parse_settings(&config.text);
+        let overrides = runtime::parse_overrides(&config.text);
+        let mut store = self.store.lock().expect(LOCK);
+        store.settings = settings;
+        store.overrides = overrides;
+    }
+
     /// One level tick of every Feral Flare Lantern in `dimension`, plus the child
     /// lights a broken lantern left queued for removal.
     fn tick_flares(&self, host: &mut dyn ServerHost, level: LevelRef, dimension: &str) {
-        let game: &dyn Host = &*host;
-        let light_state = game.block_state_id(INVISIBLE_LIGHT);
+        let light_state = {
+            let game: &dyn Host = &*host;
+            game.block_state_id(INVISIBLE_LIGHT)
+        };
         let (placements, removals) = {
             let mut store = self.store.lock().expect(LOCK);
+            let settings = store.settings;
             let mut removals = Vec::new();
             store.flare_removals.retain(|(where_, pos)| {
                 if where_ == dimension {
@@ -473,29 +580,67 @@ impl Mod {
                 if !should_place(
                     flare.ticks,
                     flare.children.len(),
-                    FLARE_TICK_RATE,
-                    FLARE_HARD_CAP,
+                    settings.flare_tick_rate,
+                    settings.flare_hard_cap,
                 ) {
                     continue;
                 }
                 let Some(state) = light_state else {
                     continue;
                 };
-                if let Some(pos) = next_candidate(flare, |pos| {
-                    let Some(block) = level.block(game, pos) else {
-                        return false; // the chunk is not loaded
-                    };
-                    let id = block.id(game);
-                    if !matches!(
-                        id.as_str(),
-                        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-                    ) {
-                        return false;
+                // Upstream draws one bounded int per axis from the level's own random
+                // for every attempt and checks only that cell
+                // (`FeralFlareLanternBlockEntity.java:78-84`), so the draw moves
+                // vanilla's later ones exactly as the Java mod's did. A bad bound
+                // cannot happen (the config clamps the radius to 1..=127); a draw of
+                // 0 for a zero-radius setting is then refused by `flare_cell`.
+                let diameter = 2 * settings.flare_radius;
+                let Some(draws) = level.with_random(&mut *host, |random| {
+                    [
+                        random.next_int_bound(diameter).unwrap_or(0),
+                        random.next_int_bound(diameter).unwrap_or(0),
+                        random.next_int_bound(diameter).unwrap_or(0),
+                    ]
+                }) else {
+                    continue; // a level that is closing has no random stream
+                };
+                let Some(cell) = flare_cell(flare.pos, settings.flare_radius, draws) else {
+                    continue;
+                };
+                let game: &dyn Host = &*host;
+                // Upstream clamps the drawn y to the column's WORLD_SURFACE
+                // height plus 4 and then to the build bounds before it checks
+                // the cell (`FeralFlareLanternBlockEntity.java:88-96`). The
+                // heightmap is the target chunk's stored one: a read of memory
+                // that loads nothing, and an unloaded column has no entry.
+                let Some(surface) = level
+                    .chunk_ref(game, [cell[0] >> 4, cell[2] >> 4])
+                    .and_then(|chunk| chunk.heightmap(game, Heightmap::WorldSurface))
+                    .and_then(|heights| flare_surface(&heights, cell))
+                else {
+                    continue;
+                };
+                let Some((min_y, height)) = level.height(game) else {
+                    continue;
+                };
+                let pos = [
+                    cell[0],
+                    flare_clamp_y(cell[1], surface, min_y, min_y + height),
+                    cell[2],
+                ];
+                let usable = match level.block(game, pos) {
+                    Some(block) => {
+                        let id = block.id(game);
+                        matches!(
+                            id.as_str(),
+                            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+                        ) && level
+                            .brightness(game, LightLayer::Block, pos)
+                            .is_some_and(|light| light < settings.flare_min_light)
                     }
-                    level
-                        .brightness(game, LightLayer::Block, pos)
-                        .is_some_and(|light| light < FLARE_MIN_LIGHT)
-                }) {
+                    None => false, // the chunk is not loaded
+                };
+                if usable {
                     placements.push((index, pos, state));
                 }
             }
@@ -536,9 +681,12 @@ impl Mod {
 /// around the player's own block position and removes every `invisible_light` it
 /// finds, spending one durability charge per light. The game calls this Part only
 /// for `torchmaster:frozen_pearl` (attached in [`Hooks::register`]); the pure
-/// rules live in [`runtime`].
+/// rules live in [`runtime`], and the shared store supplies the configured
+/// `frozenPearlDurability` (`0` disables durability, as upstream's comment says).
 #[derive(Clone)]
-struct PearlPart;
+struct PearlPart {
+    store: Arc<Mutex<Store>>,
+}
 
 #[mod_api::horizon_part]
 impl ItemPart for PearlPart {
@@ -576,7 +724,9 @@ impl ItemPart for PearlPart {
             }
         }
 
-        let max = host.max_damage(event.stack.item()).unwrap_or(0);
+        // The item's declared max_damage is the same 1024 default; the config is
+        // what upstream registers the item with, and a reload may change it.
+        let max = self.store.lock().expect(LOCK).settings.pearl_durability;
         let before = event.stack.damage();
         let (removed, charges) = pearl_removals(center, &found, max, before);
         for pos in &removed {
@@ -622,6 +772,59 @@ fn readout(store: &Mutex<Store>, list: bool) -> Vec<String> {
 /// The blocking light a block state names, if it is one of the port's two.
 fn light_kind(level: &dyn LevelHost, state: BlockState) -> Option<LightKind> {
     level.state_block(state).and_then(LightKind::of_block)
+}
+
+/// The whole-block cell an entity spawn position floors to: x/z are block
+/// centres and y is the feet block, the coordinates `runtime::in_range`
+/// reproduces upstream's cubic test with.
+fn cell(pos: [f64; 3]) -> [i32; 3] {
+    [
+        pos[0].floor() as i32,
+        pos[1].floor() as i32,
+        pos[2].floor() as i32,
+    ]
+}
+
+/// The spawn reasons upstream widens the blocking-light registry check to when
+/// `blockOnlyNaturalSpawns` is false.
+///
+/// `TorchmasterEventHandler.java:18-70`: the intentional reasons (spawn egg,
+/// breeding, dispenser, bucket, conversion, triggered, command, event, trial
+/// spawner) are always exempt, and the natural ones (`NATURAL`,
+/// `CHUNK_GENERATION`, `PATROL`) are the path `potential_spawns` already
+/// covers. What is left is the artificial set below; `Load` and
+/// `DimensionTravel` are Horizon-only and are not spawn attempts.
+fn artificial_reason(reason: SpawnReason) -> bool {
+    matches!(
+        reason,
+        SpawnReason::Spawner
+            | SpawnReason::Structure
+            | SpawnReason::MobSummoned
+            | SpawnReason::Jockey
+            | SpawnReason::Reinforcement
+    )
+}
+
+/// The category word the blocking lights match for an unspawned mob kind, on
+/// the artificial spawn path.
+///
+/// Upstream matches the mob's `MobCategory`, but the pin forwards no
+/// entity-type category query to mods (only `entity_type_is_enemy` and
+/// `entity_type_is_animal`), so this classifies with the pin's own documented
+/// hostile-mob helper: an `Enemy` type is the Mega Torch's `monster` family and
+/// every other type is a friendly one, which the Dread Lamp matches. The
+/// natural path keeps the exact category. Known difference: a monster-category
+/// type that is no `Enemy` (the zombie horse, camel husk, zombie nautilus) is
+/// not vetoed here, and a `Misc` non-enemy would count as friendly.
+fn artificial_category(host: &dyn Host, kind: &str) -> Option<&'static str> {
+    if !host.entity_type_exists(kind) {
+        return None;
+    }
+    if host.entity_type_is_enemy(kind) {
+        Some("monster")
+    } else {
+        Some("creature")
+    }
 }
 
 /// `<world>/torchmaster/lights.tsv`, parsed; a missing file is an empty registry and any

@@ -1,13 +1,13 @@
 [package]
 # Port of Torchmaster 21.1.14 (Xalcon/TorchMaster, MIT) for Minecraft 26.3 on
-# Horizon 0a875da9, the build named in horizon-mod.toml. The logic in
+# Horizon 7ec3f5b4, the build named in horizon-mod.toml. The logic in
 # src/runtime.rs is carried unchanged from the retired .hnmod bundle; only the
 # glue in src/lib.rs is written against the SDK. Local-only until publishing is
 # approved, publishable under MIT with this source.
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "torchmaster"
-version = "0.2.10"
+version = "0.2.18"
 edition = "2024"
 license = "MIT"
 description = "Torchmaster for Horizon: blocking lights veto natural spawns, phantom spawns near insomniac players and village sieges, the Feral Flare Lantern writes invisible light that quiets mob spawners, and the Frozen Pearl clears residual light"
