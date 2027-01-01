@@ -23,16 +23,15 @@
 
 pub mod runtime;
 
-use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mod_api::{
-    self, BlockChangedEvent, BlockState, BlockUpdateFlags, ChunkLoadEvent, Command, EquipmentSlot,
-    FinalizeSpawnEvent, Flow, Hand, Hooks, Host, HostSide, InteractionResult, ItemPart, LevelHost,
-    LevelRef, LevelTickPostEvent, LightLayer, PhantomSpawnResult, PlayerSpawnPhantomsEvent,
-    PotentialSpawnsEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, ServerStartedEvent, SpawnReason, Text, UseItemEvent,
-    VillageSiegeEvent, WorldLifecycleEvent, WorldPhase,
+    self, BlockChangedEvent, BlockState, BlockUpdateFlags, ChunkLoadEvent, Command,
+    ConfigFileError, ConfigPath, EquipmentSlot, FinalizeSpawnEvent, Flow, Hand, Hooks, Host,
+    HostSide, InteractionResult, ItemPart, LevelHost, LevelRef, LevelTickPostEvent, LightLayer,
+    PhantomSpawnResult, PlayerSpawnPhantomsEvent, PotentialSpawnsEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent,
+    SpawnReason, Text, UseItemEvent, VillageSiegeEvent, WorldLifecycleEvent, WorldPhase,
 };
 
 use runtime::{
@@ -45,9 +44,8 @@ use runtime::{
     upsert, upsert_flare,
 };
 
-/// The lights live in `<world>/torchmaster/lights.tsv`, the path the retired bundle used,
-/// so a world that already has that file keeps its lights.
-const STORE_DIR: &str = STORE_DIR_NAME;
+/// The lights live in `lights.tsv` among the world's files of this mod
+/// (`ServerHost::world_data_files`), which a WebAssembly build can use too.
 const STORE_FILE: &str = STORE_FILE_NAME;
 
 /// The Feral Flare Lanterns live in their own file: a lantern carries per-instance
@@ -81,6 +79,9 @@ struct Store {
     /// happen where a writable `LevelRef` is in hand.
     flare_removals: Vec<(String, [i32; 3])>,
     dirty: bool,
+    /// The open world's files were read. Until then nothing is saved, so a file that could
+    /// not be read is not replaced by an empty registry.
+    loaded: bool,
     /// A file the port could not read or write. The port once wrote this to the game log;
     /// `/torchmaster` reports it now, because R9 allows no logging crate.
     problem: Option<String>,
@@ -257,21 +258,23 @@ impl Hooks for Mod {
     /// The server is up and its world is open: read the blocking lights the last session
     /// saved, once per open. A world that never saved has no file, which is an empty list.
     fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
-        let (loaded, problem) = host
-            .world_dir()
-            .as_deref()
-            .map(read_lights)
-            .unwrap_or_default();
-        let (lanterns, flare_problem) = host
-            .world_dir()
-            .as_deref()
-            .map(read_flares)
-            .unwrap_or_default();
+        let lights = read_file(&*host, STORE_FILE);
+        let flares = read_file(&*host, FLARE_FILE);
         let mut store = self.store.lock().expect(LOCK);
-        store.lights = loaded;
-        store.flares = lanterns;
+        store.loaded = lights.is_ok() && flares.is_ok();
+        store.problem = [(STORE_FILE, &lights), (FLARE_FILE, &flares)]
+            .into_iter()
+            .find_map(|(name, read)| {
+                Some(file_problem(
+                    "read",
+                    name,
+                    &format!("{:?}", read.as_ref().err()?),
+                ))
+            });
+        store.lights = parse_lights(&lights.unwrap_or_default());
+        store.flares = parse_flares(&flares.unwrap_or_default());
+        store.flare_removals.clear();
         store.dirty = false;
-        store.problem = problem.or(flare_problem);
     }
 
     /// A chunk came into the world: the lanterns it holds are registered again, with the
@@ -290,6 +293,14 @@ impl Hooks for Mod {
         let [chunk_x, chunk_z] = event.chunk;
         let min = [chunk_x * CHUNK, i32::MIN, chunk_z * CHUNK];
         let max = [min[0] + CHUNK - 1, i32::MAX, min[2] + CHUNK - 1];
+        let inside = |flare: &Flare| {
+            flare.dimension == dimension
+                && (min[0]..=max[0]).contains(&flare.pos[0])
+                && (min[2]..=max[2]).contains(&flare.pos[2])
+        };
+        if !self.store.lock().expect(LOCK).flares.iter().any(inside) {
+            return;
+        }
         let game: &dyn Host = host;
         let Some(level) = host.levels().list_levels().into_iter().find(|level| {
             level
@@ -301,11 +312,9 @@ impl Hooks for Mod {
         };
         let mut store = self.store.lock().expect(LOCK);
         let mut restored = Vec::new();
+        let mut changed = false;
         store.flares.retain(|flare| {
-            let inside = flare.dimension == dimension
-                && (min[0]..=max[0]).contains(&flare.pos[0])
-                && (min[2]..=max[2]).contains(&flare.pos[2]);
-            if !inside {
+            if !inside(flare) {
                 return true;
             }
             let encoded: Vec<i32> = flare
@@ -319,11 +328,12 @@ impl Hooks for Mod {
                     .block(game, pos)
                     .is_none_or(|block| is_invisible_light(&block.id(game)))
             });
+            changed |= kept.children != flare.children;
             restored.push(kept);
             false
         });
         store.flares.extend(restored);
-        store.dirty = true;
+        store.dirty |= changed;
     }
 
     /// The world's own phases: write the registry before the world goes away, and forget it
@@ -331,8 +341,7 @@ impl Hooks for Mod {
     fn world_lifecycle(&self, host: &mut dyn ServerHost, event: &mut WorldLifecycleEvent<'_>) {
         match event.phase {
             WorldPhase::WorldCloseFinal | WorldPhase::WorldCloseFailed => {
-                save(&self.store, host.world_dir());
-                save_flares(&self.store, host.world_dir());
+                save(&self.store, &*host);
             }
             WorldPhase::WorldOpenFailed => {
                 let mut store = self.store.lock().expect(LOCK);
@@ -356,7 +365,6 @@ impl Hooks for Mod {
             return;
         };
         let level = event.level;
-        let world = host.world_dir();
         // The level's services are called on the handle, with the host as their context;
         // the host's own area traits are the game's side of them, not the mod's.
         let time = level.game_time(&*host);
@@ -394,8 +402,7 @@ impl Hooks for Mod {
         let dirty = store.dirty;
         drop(store);
         if dirty {
-            save(&self.store, world.clone());
-            save_flares(&self.store, world);
+            save(&self.store, &*host);
         }
     }
 
@@ -624,89 +631,49 @@ fn light_kind(level: &dyn LevelHost, state: BlockState) -> Option<LightKind> {
     level.state_block(state).and_then(LightKind::of_block)
 }
 
-/// `<world>/torchmaster/lights.tsv`, parsed; a missing file is an empty registry and any
-/// other read error keeps the world playable with the lights it can still see. The error
-/// text is kept for `/torchmaster` instead of being written to the game log.
-fn read_lights(world: &Path) -> (Vec<Light>, Option<String>) {
-    let path = world.join(STORE_DIR).join(STORE_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => (parse_lights(&text), None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
-        Err(error) => (
-            Vec::new(),
-            Some(file_problem("read", STORE_FILE, &error.to_string())),
-        ),
+/// One of the mod's files in the open world, empty when the world has none yet.
+fn read_file(host: &dyn ServerHost, name: &str) -> Result<String, ConfigFileError> {
+    match host.world_data_files().read(&ConfigPath::new(name)?) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(ConfigFileError::NotFound) => Ok(earlier_file(host, name).unwrap_or_default()),
+        Err(error) => Err(error),
     }
 }
 
-/// The lantern file, parsed the same way the blocking lights are: a missing file is an
-/// empty registry and any other read error keeps the world playable.
-fn read_flares(world: &Path) -> (Vec<Flare>, Option<String>) {
-    let path = world.join(STORE_DIR).join(FLARE_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => (parse_flares(&text), None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
-        Err(error) => (
-            Vec::new(),
-            Some(file_problem("read", FLARE_FILE, &error.to_string())),
-        ),
-    }
+/// The file of an earlier version, `<world>/torchmaster/<name>`: the next save writes it to
+/// the new place.
+#[cfg(not(target_arch = "wasm32"))]
+fn earlier_file(host: &dyn ServerHost, name: &str) -> Option<String> {
+    std::fs::read_to_string(host.world_dir()?.join(STORE_DIR_NAME).join(name)).ok()
 }
 
-/// Write the lantern file. Kept beside the blocking lights' file so one world folder
-/// holds every piece of the mod's state.
-fn save_flares(store: &Mutex<Store>, world: Option<PathBuf>) {
-    let Some(world) = world else {
-        let mut store = store.lock().expect(LOCK);
-        store.problem = Some("no world folder to save the lanterns to".to_owned());
-        return;
-    };
-    let dir = world.join(STORE_DIR);
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        store.lock().expect(LOCK).problem =
-            Some(file_problem("create", STORE_DIR, &error.to_string()));
-        return;
-    }
-    let path = dir.join(FLARE_FILE);
-    let text = {
-        let store = store.lock().expect(LOCK);
-        format_flares(&store.flares)
-    };
-    if let Err(error) = std::fs::write(&path, text) {
-        store.lock().expect(LOCK).problem =
-            Some(file_problem("write", FLARE_FILE, &error.to_string()));
-    }
+/// A WebAssembly build has no path into the world folder, and none saved there.
+#[cfg(target_arch = "wasm32")]
+fn earlier_file(_: &dyn ServerHost, _: &str) -> Option<String> {
+    let _ = STORE_DIR_NAME;
+    None
 }
 
-/// Write the registry to its world file. A world that is already gone cannot be written to,
-/// so the change is dropped and the next save of the world re-derives the list.
-fn save(store: &Mutex<Store>, world: Option<PathBuf>) {
-    let Some(world) = world else {
-        let mut store = store.lock().expect(LOCK);
-        store.dirty = false;
-        store.problem = Some("no world folder to save the blocking lights to".to_owned());
-        return;
-    };
-    let dir = world.join(STORE_DIR);
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        store.lock().expect(LOCK).problem =
-            Some(file_problem("create", STORE_DIR, &error.to_string()));
+/// Write both registries when they changed since the last save. A file that cannot be written
+/// keeps them changed, so the next pass tries again.
+fn save(store: &Mutex<Store>, host: &dyn ServerHost) {
+    let mut store = store.lock().expect(LOCK);
+    if !store.loaded || !store.dirty {
         return;
     }
-    let path = dir.join(STORE_FILE);
-    let text = {
-        let store = store.lock().expect(LOCK);
-        format_lights(&store.lights)
-    };
-    match std::fs::write(&path, text) {
-        Ok(()) => {
-            let mut store = store.lock().expect(LOCK);
-            store.dirty = false;
-            store.problem = None;
-        }
-        Err(error) => {
-            store.lock().expect(LOCK).problem =
-                Some(file_problem("write", STORE_FILE, &error.to_string()));
-        }
-    }
+    let files = [
+        (STORE_FILE, format_lights(&store.lights)),
+        (FLARE_FILE, format_flares(&store.flares)),
+    ];
+    let problem = files.iter().find_map(|(name, text)| {
+        let written = ConfigPath::new(name)
+            .and_then(|path| host.world_data_files().write(&path, text.as_bytes()));
+        Some(file_problem(
+            "write",
+            name,
+            &format!("{:?}", written.err()?),
+        ))
+    });
+    store.dirty = problem.is_some();
+    store.problem = problem;
 }
